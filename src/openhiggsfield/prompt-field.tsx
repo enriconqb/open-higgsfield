@@ -97,6 +97,27 @@ export const PromptField = forwardRef<HTMLDivElement, {
         if (expanded && native.inputType === "insertParagraph") event.preventDefault();
       }}
       onInput={publish}
+      onPaste={(event) => {
+        const data = event.clipboardData;
+        if (!data) return;
+        const hasImage = [...data.items].some((item) => item.kind === "file" && item.type.startsWith("image/"));
+        if (hasImage) return;
+        const plain = data.getData("text/plain");
+        if (!plain) return;
+        event.preventDefault();
+        const selection = window.getSelection();
+        const el = root();
+        if (!selection || selection.rangeCount === 0 || !el || !selection.anchorNode || !el.contains(selection.anchorNode)) return;
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const node = document.createTextNode(plain);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        publish();
+      }}
       onKeyDown={(event) => {
         const el = root();
         if (!el) return;

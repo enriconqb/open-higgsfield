@@ -63,7 +63,7 @@ export function mentionQueryAt(text: string, caret: number): { start: number; qu
   const before = text.slice(0, caret);
   const at = before.lastIndexOf("@");
   if (at < 0) return null;
-  if (at > 0 && /[\w.]/.test(before[at - 1] ?? "")) return null;
+  if (at > 0 && /\w/.test(before[at - 1] ?? "")) return null;
   const slice = before.slice(at);
   if (slice.startsWith("@[")) return null;
   if (/\s/.test(slice.slice(1))) return null;
@@ -284,7 +284,7 @@ export function sameMentionList(left: PromptMention[], right: PromptMention[]): 
 }
 
 /** Bare `@video1` / `@image2` pasted from a script, not the encoded `@[…]` token. */
-const BARE_SLOT = /(?<![\w.])@(image|video|audio)(\d+)\b/g;
+const BARE_SLOT = /(?<!\w)@(image|video|audio)(\d+)\b/g;
 
 /**
  * Turn bare `@image1` / `@video1` / `@audio1` into encoded tokens when the tray

@@ -3,7 +3,7 @@
  *
  *   pnpm exec tsx scripts/mentions-selftest.ts
  */
-import { expandBareMentionSlots, mentionToken, parseMentionTokens, rebindPromptMentions, resolvePromptMentions, reuseAttachments, syncPromptMentions, type PromptMention } from "@/generation/mentions";
+import { expandBareMentionSlots, mentionQueryAt, mentionToken, parseMentionTokens, rebindPromptMentions, resolvePromptMentions, reuseAttachments, syncPromptMentions, type PromptMention } from "@/generation/mentions";
 
 let checks = 0;
 let failures = 0;
@@ -154,6 +154,16 @@ check("bare @video1 becomes an encoded token", expanded.text.includes(mentionTok
 check("bare @image1 becomes an encoded token", expanded.text.includes(mentionToken({ id: "tray-image", kind: "image", label: "image1" })));
 check("bare expand catalogs the tray slots", expanded.mentions.some((m) => m.id === "tray-video") && expanded.mentions.some((m) => m.id === "tray-image"));
 check("bare @video9 without a slot stays text", expandBareMentionSlots("see @video9 now", bareTray).text.includes("@video9"));
+const afterPeriod = "Loopable.@image1";
+const periodExpanded = expandBareMentionSlots(afterPeriod, bareTray);
+check(
+  "bare @image1 after a sentence period becomes a token",
+  periodExpanded.text.includes(mentionToken({ id: "tray-image", kind: "image", label: "image1" })),
+);
+check("an email-like user@image1 stays text", expandBareMentionSlots("user@image1", bareTray).text === "user@image1");
+const periodQuery = "Loopable.@";
+const periodAt = mentionQueryAt(periodQuery, periodQuery.length);
+check("typing @ after a period opens an empty mention query", periodAt?.query === "" && periodAt.start === periodQuery.lastIndexOf("@"));
 
 const synced = syncPromptMentions(bareScript, [], bareTray);
 const syncedResolved = resolvePromptMentions({
