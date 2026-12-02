@@ -324,7 +324,10 @@ export async function submitPlane(
   const credentials = context.credentials;
   const caps = credentials.provider === "openrouter" ? await capabilitiesFor(context, plane.model) : null;
   const model = overlayModel(getModel(plane.model), caps);
-  const inlined = await inlineLocalMedia(plane);
+  const inlined = await inlineLocalMedia(
+    plane,
+    credentials.provider === "openrouter" ? credentials.apiKey : undefined,
+  );
   const hosted =
     credentials.provider === "openrouter"
       ? await resolveMediaProxies(inlined, credentials.apiKey, context.origin)

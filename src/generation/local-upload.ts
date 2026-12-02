@@ -3,7 +3,7 @@ import path from "path";
 
 import type { GenerationPlane, MediaItem, MediaRole } from "./catalog/types";
 import { publicMediaUrl } from "./public-media";
-import { chooseReferenceUrl } from "./reference-url";
+import { chooseReferenceUrl, collapseSameFiles, probeHeaders } from "./reference-url";
 
 const UPLOAD_FILE = /\/uploads\/([0-9a-f-]{36})(?:\.([a-z0-9]+))?/i;
 const IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "gif"];
@@ -133,16 +133,16 @@ async function normalizeItemUrl(url: string, role: MediaRole): Promise<string> {
 const SOURCE_PROBE_MS = 8_000;
 
 /** True when the provider URL still answers. A refused HEAD still tries a short GET. */
-export async function providerLinkAlive(url: string): Promise<boolean> {
+export async function providerLinkAlive(url: string, headers?: Record<string, string>): Promise<boolean> {
   const signal = AbortSignal.timeout(SOURCE_PROBE_MS);
   try {
-    const head = await fetch(url, { method: "HEAD", redirect: "follow", signal });
+    const head = await fetch(url, { method: "HEAD", redirect: "follow", signal, headers });
     if (head.ok) return true;
   } catch {
     /* The link may still answer a GET. */
   }
   try {
-    const get = await fetch(url, { method: "GET", redirect: "follow", signal });
+    const get = await fetch(url, { method: "GET", redirect: "follow", signal, headers });
     await get.body?.cancel().catch(() => undefined);
     return get.ok;
   } catch {
@@ -150,22 +150,22 @@ export async function providerLinkAlive(url: string): Promise<boolean> {
   }
 }
 
-async function referenceUrl(item: MediaItem): Promise<string> {
+async function referenceUrl(item: MediaItem, apiKey: string | undefined): Promise<string> {
   if (!item.sourceUrl || !/^https:\/\//i.test(item.sourceUrl)) return item.url;
-  const alive = await providerLinkAlive(item.sourceUrl);
+  const alive = await providerLinkAlive(item.sourceUrl, probeHeaders(item.sourceUrl, apiKey));
   return chooseReferenceUrl(item.url, item.sourceUrl, alive);
 }
 
 /** Local files are not reachable by OpenRouter, so the server reads them and
     sends a data URL. A provider link that still answers is sent instead, so a
     Seedream file is not replaced by a local copy. */
-export async function inlineLocalMedia(plane: GenerationPlane): Promise<GenerationPlane> {
+export async function inlineLocalMedia(plane: GenerationPlane, apiKey?: string): Promise<GenerationPlane> {
   const media: GenerationPlane["media"] = {};
   for (const [role, items] of Object.entries(plane.media) as Array<[MediaRole, GenerationPlane["media"][MediaRole]]>) {
     if (!items) continue;
     media[role] = await Promise.all(
-      items.map(async (item) => {
-        const chosen = await referenceUrl(item);
+      collapseSameFiles(items).map(async (item) => {
+        const chosen = await referenceUrl(item, apiKey);
         return { ...item, url: await normalizeItemUrl(chosen, role) };
       }),
     );

@@ -1,4 +1,5 @@
 import type { MediaItem, MediaRole } from "./catalog/types";
+import { uploadIdentity } from "./reference-url";
 
 /** Coarser than a media role: one asset kind can fill several roles. */
 export type MentionKind = "image" | "video" | "audio";
@@ -8,6 +9,7 @@ export type PromptMention = {
   kind: MentionKind;
   label: string;
   url: string;
+  sourceUrl?: string;
 };
 
 export type MentionToken = {
@@ -84,6 +86,8 @@ export function resolvePromptMentions(input: {
   for (const item of input.existing) {
     used[item.role] = (used[item.role] ?? 0) + 1;
     seenUrl.add(item.url);
+    const key = fileKey(item.url);
+    if (key !== item.url) seenUrl.add(key);
   }
   const seenId = new Set<string>();
   const additions: MediaItem[] = [];
@@ -105,7 +109,7 @@ export function resolvePromptMentions(input: {
     used[role] = (used[role] ?? 0) + 1;
     seenId.add(token.id);
     seenUrl.add(mention.url);
-    additions.push({ id: `mention:${token.id}`, url: mention.url, role });
+    additions.push(mentionedMedia(mention, role, `mention:${token.id}`));
   }
   text += input.text.slice(cursor);
   return { text, additions, chips };
@@ -123,6 +127,8 @@ function resolveCatalog(input: {
   for (const item of input.existing) {
     used[item.role] = (used[item.role] ?? 0) + 1;
     seenUrl.add(item.url);
+    const key = fileKey(item.url);
+    if (key !== item.url) seenUrl.add(key);
   }
   const seenId = new Set<string>();
   const additions: MediaItem[] = [];
@@ -140,11 +146,25 @@ function resolveCatalog(input: {
     used[role] = (used[role] ?? 0) + 1;
     seenId.add(mention.id);
     seenUrl.add(mention.url);
-    additions.push({ id: `mention:${mention.id}`, url: mention.url, role });
+    additions.push(mentionedMedia(mention, role));
   }
   const prefix = labels.join(" ");
   const text = prefix && input.text.trim() ? `${prefix} ${input.text}` : prefix || input.text;
   return { text, additions, chips };
+}
+
+function fileKey(url: string): string {
+  const id = uploadIdentity(url);
+  return id ? `upload:${id}` : url;
+}
+
+function mentionedMedia(mention: PromptMention, role: MediaRole, id = mention.id): MediaItem {
+  return {
+    id,
+    url: mention.url,
+    role,
+    ...(mention.sourceUrl ? { sourceUrl: mention.sourceUrl } : {}),
+  };
 }
 
 function statusOf(
@@ -158,7 +178,7 @@ function statusOf(
   if (!mention || mention.kind !== token.kind || !mention.url) return "missing";
   const supported = ROLE_PREFERENCE[token.kind].some((role) => (roles[role] ?? 0) > 0);
   if (!supported) return "unsupported";
-  if (seenId.has(token.id) || seenUrl.has(mention.url)) return "duplicate";
+  if (seenId.has(token.id) || seenUrl.has(mention.url) || seenUrl.has(fileKey(mention.url))) return "duplicate";
   if (!pickRole(token.kind, roles, used)) return "full";
   return "sent";
 }
@@ -195,7 +215,13 @@ export function mentionSlots(items: MediaItem[]): PromptMention[] {
   return items.map((item) => {
     const kind = KIND_OF_ROLE[item.role];
     counts[kind] = (counts[kind] ?? 0) + 1;
-    return { id: item.id, kind, label: `${kind}${counts[kind]}`, url: item.url };
+    return {
+      id: item.id,
+      kind,
+      label: `${kind}${counts[kind]}`,
+      url: item.url,
+      ...(item.sourceUrl ? { sourceUrl: item.sourceUrl } : {}),
+    };
   });
 }
 
@@ -248,7 +274,7 @@ export function reuseAttachments(
     const key = `${kind}:${label}`;
     const mention = bySlot.get(key);
     if (mention) {
-      if (push({ id: mention.id, url: mention.url, role: item.role })) placed.add(key);
+      if (push(mentionedMedia(mention, item.role))) placed.add(key);
       continue;
     }
     push(item);
@@ -260,7 +286,7 @@ export function reuseAttachments(
   for (const [, mention] of pending) {
     const role = pickRole(mention.kind, roles, used);
     if (!role) continue;
-    push({ id: mention.id, url: mention.url, role });
+    push(mentionedMedia(mention, role));
   }
   return result;
 }
