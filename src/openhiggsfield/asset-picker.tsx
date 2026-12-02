@@ -4,7 +4,6 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { withBasePath } from "@/base-path";
 import type { MediaItem, MediaRole, ModelEntry } from "@/generation/catalog";
-import { preferCdnForVideo } from "@/generation/media-https";
 
 import { rememberClipSeconds } from "./clip-length";
 import { ROLE_KINDS, ROLE_LABELS, defaultRole, roleNoun, rolesOf, type AssetKind } from "./data";
@@ -38,6 +37,7 @@ interface Asset {
   url: string;
   /** What the tile plays. Local archive when one exists, otherwise the same as url. */
   previewUrl?: string;
+  sourceUrl?: string;
   kind: AssetKind;
   /** The tile's name — a file name, or the prompt the run was made from. It is
       the alt text and the pointer title: a grey plate has no other handle. */
@@ -86,7 +86,7 @@ export function AssetPicker({
   staged: string | null;
   uploading: boolean;
   onUpload: (role: MediaRole) => void;
-  onApply: (role: MediaRole, urls: string[]) => void;
+  onApply: (role: MediaRole, picks: { url: string; sourceUrl?: string }[]) => void;
   onForget: (id: string) => void;
   onRestore: (record: UploadRecord) => void;
   onClose: () => void;
@@ -116,7 +116,7 @@ export function AssetPicker({
     () =>
       uploads
         .filter((record) => record.kind === kind)
-        .map((record) => ({
+        .map((record): Asset => ({
           url: record.url,
           kind: record.kind,
           title: record.name,
@@ -138,10 +138,10 @@ export function AssetPicker({
            the clip and the archived copy never expires, so that one wins. With
            the flag off, the provider's CDN link is the only form it accepts. */
         const remote = record.remoteUrls?.[index];
-        const cdn = kind === "video" ? preferCdnForVideo({ remoteUrl: remote }) : null;
+        const source = remote && /^https:\/\//i.test(remote) ? remote : undefined;
         const asset: Asset = {
-          url: cdn ?? url,
-          ...(cdn ? { previewUrl: url } : {}),
+          url,
+          ...(source ? { sourceUrl: source } : {}),
           kind,
           title: record.prompt,
           art: record.art,
@@ -194,8 +194,22 @@ export function AssetPicker({
     onClose();
   }
 
+  function picksFor(urls: string[]): { url: string; sourceUrl?: string }[] {
+    const sources = new Map<string, string>();
+    for (const asset of [...uploadAssets, ...runAssets, ...favoriteAssets]) {
+      if (asset.sourceUrl) sources.set(asset.url, asset.sourceUrl);
+    }
+    for (const item of items) {
+      if (item.role === role && item.sourceUrl) sources.set(item.url, item.sourceUrl);
+    }
+    return urls.map((url) => {
+      const sourceUrl = sources.get(url);
+      return sourceUrl ? { url, sourceUrl } : { url };
+    });
+  }
+
   function commit(urls: string[]) {
-    onApply(role, urls);
+    onApply(role, picksFor(urls));
     if (max > 0 && urls.length >= max) {
       advanceOrClose(role);
       return;
@@ -237,7 +251,7 @@ export function AssetPicker({
     if (max === 1) {
       const next = selected.includes(url) ? [] : [url];
       setSelected(next);
-      onApply(role, next);
+      onApply(role, picksFor(next));
       if (next.length === 1) advanceOrClose(role);
       return;
     }

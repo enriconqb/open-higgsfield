@@ -5,6 +5,8 @@ export type MediaItem = {
   id: string;
   url: string;
   role: MediaRole;
+  /** Provider https URL this local file was copied from, when one is still known. */
+  sourceUrl?: string;
 };
 
 export type SettingField =

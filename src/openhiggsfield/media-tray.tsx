@@ -43,9 +43,9 @@ export interface MediaTray {
   receive: (files: File[]) => Promise<void>;
   /** Set the role the next file takes, then open the OS picker. */
   begin: (role: MediaRole) => void;
-  /** Make the role's inputs exactly these URLs — the picker hands back the set
-      it edited, so one press both attaches and detaches. */
-  apply: (role: MediaRole, urls: string[]) => void;
+  /** Make the role's inputs exactly this set — the picker hands back what it
+      edited, including a provider link when the file came from a generated run. */
+  apply: (role: MediaRole, picks: { url: string; sourceUrl?: string }[]) => void;
   /** Drop one file from the local upload shelf. The blob URL stays. */
   forgetUpload: (id: string) => void;
   /** Put a forgotten upload back on the shelf. */
@@ -173,16 +173,22 @@ export function useMediaTray(
   /* A replace, not an append: the panel edits one role's whole set, so what it
      hands back decides both what arrives and what leaves. Rows whose URL
      survives keep their id, and with it their place in the strip. */
-  function apply(role: MediaRole, urls: string[]) {
-    const keep = new Set(urls);
+  function apply(role: MediaRole, picks: { url: string; sourceUrl?: string }[]) {
+    const keep = new Set(picks.map((pick) => pick.url));
     const held = new Set<string>();
     for (const item of media.items) {
       if (item.role !== role) continue;
       if (keep.has(item.url)) held.add(item.url);
       else media.remove(item.id);
     }
-    for (const url of urls) {
-      if (!held.has(url)) media.add({ id: localId(), url, role });
+    for (const pick of picks) {
+      if (held.has(pick.url)) continue;
+      media.add({
+        id: localId(),
+        url: pick.url,
+        role,
+        ...(pick.sourceUrl ? { sourceUrl: pick.sourceUrl } : {}),
+      });
     }
   }
 

@@ -139,6 +139,7 @@ function mapImage(plane: GenerationPlane, slug: string): Record<string, unknown>
     ...(typeof format === "string" && ["png", "jpeg", "webp", "svg"].includes(format)
       ? { output_format: format }
       : {}),
+    response_format: "url",
     ...(refs.length ? { input_references: refs } : {}),
   };
 }

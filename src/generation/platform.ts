@@ -286,15 +286,19 @@ export function firstPublicVideoUrl(value: unknown): string | undefined {
   return undefined;
 }
 
-function mapImages(payload: unknown): Array<{ url: string }> {
+export function mapImages(payload: unknown): Array<{ url: string; sourceUrl?: string }> {
   const data = asRecord(payload).data;
   if (!Array.isArray(data)) return [];
   return data.flatMap((item) => {
     const row = asRecord(item);
+    const remote = typeof row.url === "string" && /^https:\/\//i.test(row.url) ? row.url : undefined;
     const b64 = row.b64_json;
-    if (typeof b64 !== "string" || !b64) return [];
-    const media = typeof row.media_type === "string" ? row.media_type : "image/png";
-    return [{ url: `data:${media};base64,${b64}` }];
+    if (typeof b64 === "string" && b64) {
+      const media = typeof row.media_type === "string" ? row.media_type : "image/png";
+      return [{ url: `data:${media};base64,${b64}`, ...(remote ? { sourceUrl: remote } : {}) }];
+    }
+    if (remote) return [{ url: remote }];
+    return [];
   });
 }
 

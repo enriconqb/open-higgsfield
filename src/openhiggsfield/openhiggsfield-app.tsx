@@ -185,7 +185,12 @@ function durableMedia(plane: GenerationPlane): MediaItem[] {
     if (!list) continue;
     for (const item of list) {
       if (!item.url || item.url.startsWith("blob:") || item.url.startsWith("data:")) continue;
-      items.push({ id: item.id, url: item.url, role: item.role });
+      items.push({
+        id: item.id,
+        url: item.url,
+        role: item.role,
+        ...(item.sourceUrl ? { sourceUrl: item.sourceUrl } : {}),
+      });
     }
   }
   return items;
