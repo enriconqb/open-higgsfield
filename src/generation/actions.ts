@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { clearEncryptedPlatformKey, saveEncryptedPlatformKey } from "@/auth/actions";
 import { AuthRequiredError } from "@/auth/errors";
 import { requireActiveUser } from "@/auth/guard";
+import { readSession } from "@/auth/session";
 import {
   encryptedPlatformKeyKind,
   hasEncryptedPlatformKey,
@@ -98,6 +99,12 @@ async function rememberStudioJob(
     const quote = await quoteFor(context, plane.model).catch(() => null);
     const costUsd = immediate?.costUsd ?? estimatePlaneUsd(quote, plane);
     const error = status === "failed" ? errorTextOf(immediate?.error) : null;
+    const session = await readSession();
+    let teamId: number | null = null;
+    if (session && session.id === context.userId) {
+      const { workspaceFor } = await import("@/teams/access");
+      teamId = (await workspaceFor(session)).teamId;
+    }
 
     await createApiJob({
       requestId: queued.requestId,
@@ -114,6 +121,7 @@ async function rememberStudioJob(
       /* Only worth sealing while the job can still move: a terminal run has
          nothing left to poll, and the key should not outlive that. */
       sealedCredentials: terminal ? null : sealJobCredentials(context.credentials),
+      teamId,
     });
 
     /* An image job answers inside the submit, so the server can mirror it now —
@@ -134,6 +142,7 @@ async function rememberStudioJob(
         sealed_credentials: null,
         attempts: 0,
         idempotency_key: null,
+        team_id: teamId,
         created_at: new Date(),
         updated_at: new Date(),
       });

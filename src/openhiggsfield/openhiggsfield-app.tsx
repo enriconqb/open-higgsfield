@@ -38,7 +38,7 @@ import {
   type GalleryView,
 } from "./data";
 import { Gallery } from "./gallery";
-import { loadHistory, loadTombstones, mergeHistory, replaceRequest, saveHistory, saveTombstones, historyKeyFor, keptBy, withKept, mergeTeamFavorite, matchesAuthor, stepRun, type GalleryCursor, type RunRecord } from "./history";
+import { loadHistory, loadTombstones, mergeHistory, replaceRequest, saveHistory, saveTombstones, historyKeyFor, keptBy, withKept, mergeTeamFavorite, matchesAuthor, applySavedMedia, stepRun, type GalleryCursor, type RunRecord } from "./history";
 import { sourcesFor } from "./media-source";
 import { loadGenerationResults, restoreTeamGallery, saveGenerationResults, trashTeamGallery } from "@/generation/result-actions";
 import { CloseIcon, UndoIcon } from "./icons";
@@ -272,12 +272,6 @@ export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: stri
   usernameRef.current = user?.username ?? null;
   teamIdRef.current = activeTeamId;
 
-  function sameMediaUrls(left: RunRecord[], right: RunRecord[]): boolean {
-    if (left.length !== right.length) return false;
-    const urls = new Map(right.map((record) => [record.id, record.urls.join("\n")]));
-    return left.every((record) => urls.get(record.id) === record.urls.join("\n"));
-  }
-
 function persistLocal(records: RunRecord[]) {
     const id = userIdRef.current;
     if (!id) return;
@@ -394,17 +388,7 @@ function persistLocal(records: RunRecord[]) {
             }
             if (cleared) void saveTombstones(userId, tombstones.current, undefined, teamIdRef.current);
           }
-          const archived = new Map(saved.map((record) => [record.id, record]));
-          setHistory((current) => {
-            let changed = false;
-            const next = current.map((record) => {
-              const copy = archived.get(record.id);
-              if (!copy || sameMediaUrls([copy], [record])) return record;
-              changed = true;
-              return { ...record, urls: copy.urls, remoteUrls: copy.remoteUrls };
-            });
-            return changed ? next : current;
-          });
+          setHistory((current) => applySavedMedia(current, saved));
         })
         .catch(() => {
           /* The local log still saved; the next successful load can retry. */

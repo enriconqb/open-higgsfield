@@ -3,7 +3,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { requireActiveUser } from "@/auth/guard";
 import { hasStudioAdminAccess } from "@/auth/types";
 import { getPool, queryOne, queryRows } from "@/db/client";
-import { isRunRecord, pageRuns, type GalleryCursor, type RunRecord } from "@/openhiggsfield/history";
+import { isRunRecord, retainPlayedMedia, pageRuns, type GalleryCursor, type RunRecord } from "@/openhiggsfield/history";
 
 import { archiveRunRecord } from "./archive-media";
 import { listActiveJobIds } from "./api-jobs";
@@ -100,6 +100,7 @@ export async function replaceGenerationResultsFor(
      running generation to Temp behind the visitor's back. */
   const moving = teamId == null ? await listActiveJobIds(userId).catch(() => new Set<string>()) : new Set<string>();
   const connection = await getPool().getConnection();
+  let writing = publish;
   try {
     await connection.beginTransaction();
     /* A team save only refreshes rows the browser still has. Missing rows are
@@ -151,10 +152,16 @@ export async function replaceGenerationResultsFor(
       }
     }
     const ready = teamId == null ? publish : await withoutTeamTrash(connection, teamId, publish);
-    for (const record of ready) {
+    writing = await withKeptMedia(connection, userId, ready);
+    for (const record of writing) {
       await connection.query(
         `INSERT INTO generation_results (user_id, team_id, created_by, client_id, payload) VALUES (?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE payload = VALUES(payload), team_id = VALUES(team_id), created_by = COALESCE(generation_results.created_by, VALUES(created_by)), updated_at = CURRENT_TIMESTAMP`,
+         ON DUPLICATE KEY UPDATE payload = IF(
+           JSON_LENGTH(JSON_EXTRACT(generation_results.payload, '$.urls')) > 0
+           AND (JSON_LENGTH(JSON_EXTRACT(VALUES(payload), '$.urls')) IS NULL OR JSON_LENGTH(JSON_EXTRACT(VALUES(payload), '$.urls')) = 0),
+           generation_results.payload,
+           VALUES(payload)
+         ), team_id = VALUES(team_id), created_by = COALESCE(generation_results.created_by, VALUES(created_by)), updated_at = CURRENT_TIMESTAMP`,
         [userId, teamId, userId, record.id.slice(0, 191), JSON.stringify(record)],
       );
     }
@@ -166,7 +173,7 @@ export async function replaceGenerationResultsFor(
     connection.release();
   }
   await purgeGalleryTrashFor(userId, { reason: "expired" });
-  return publish;
+  return writing;
 }
 
 /** Moves the chosen team assets into Temp, including a run whose gallery row is not stored yet. */
@@ -266,6 +273,29 @@ export async function restoreTeamResults(clientIds: string[]): Promise<void> {
   }
   const { notifyTeamGallery } = await import("./gallery-signal");
   notifyTeamGallery(workspace.teamId);
+}
+
+async function withKeptMedia(
+  connection: PoolConnection,
+  userId: number,
+  records: RunRecord[],
+): Promise<RunRecord[]> {
+  if (records.length === 0) return records;
+  const ids = records.map((record) => record.id.slice(0, 191));
+  const marks = ids.map(() => "?").join(", ");
+  const [rows] = await connection.query<(ResultRow & { client_id: string })[]>(
+    `SELECT client_id, payload FROM generation_results WHERE user_id = ? AND client_id IN (${marks})`,
+    [userId, ...ids],
+  );
+  const previous = new Map<string, RunRecord>();
+  for (const row of rows) {
+    const parsed = parsePayload(row.payload);
+    if (row.client_id && isRunRecord(parsed)) previous.set(row.client_id, parsed);
+  }
+  return records.map((record) => {
+    const prior = previous.get(record.id.slice(0, 191));
+    return prior ? retainPlayedMedia(prior, record) : record;
+  });
 }
 
 async function teamPublishable(records: RunRecord[], userId: number, teamId: number | null): Promise<RunRecord[]> {

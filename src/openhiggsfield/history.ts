@@ -317,6 +317,51 @@ export function matchesAuthor(record: RunRecord, author: string, viewerName: str
   );
 }
 
+function mediaList(urls: string[] | undefined): string {
+  return (urls ?? []).join("\n");
+}
+
+function hasPlayableMedia(record: RunRecord): boolean {
+  return record.urls.some((url) => url.length > 0);
+}
+
+/** A finished file wins over a late save that is still running or has no URL. */
+export function retainPlayedMedia(current: RunRecord, incoming: RunRecord): RunRecord {
+  if (!hasPlayableMedia(current) || hasPlayableMedia(incoming)) return incoming;
+  const next: RunRecord = {
+    ...incoming,
+    urls: current.urls,
+    status: current.status === "completed" ? "completed" : incoming.status,
+  };
+  if (current.remoteUrls?.some((url) => url.length > 0)) next.remoteUrls = current.remoteUrls;
+  else delete next.remoteUrls;
+  return next;
+}
+
+/** Apply a gallery save without letting an older empty payload clear a video the member can already see. */
+export function applySavedMedia(current: RunRecord[], saved: RunRecord[]): RunRecord[] {
+  const byId = new Map(saved.map((record) => [record.id, record]));
+  let changed = false;
+  const next = current.map((record) => {
+    const copy = byId.get(record.id);
+    if (!copy) return record;
+    const merged = retainPlayedMedia(record, copy);
+    if (
+      mediaList(merged.urls) === mediaList(record.urls) &&
+      mediaList(merged.remoteUrls) === mediaList(record.remoteUrls) &&
+      merged.status === record.status
+    ) {
+      return record;
+    }
+    changed = true;
+    const updated: RunRecord = { ...record, urls: merged.urls, status: merged.status };
+    if (merged.remoteUrls?.some((url) => url.length > 0)) updated.remoteUrls = merged.remoteUrls;
+    else delete updated.remoteUrls;
+    return updated;
+  });
+  return changed ? next : current;
+}
+
 /** Team refresh must not replace this member's favorite mark with another member's shared `favorite` flag. */
 export function mergeTeamFavorite(local: RunRecord | undefined, remote: RunRecord, userId: number | null): RunRecord {
   const ids = new Set(remote.favoriteUserIds ?? []);

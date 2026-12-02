@@ -45,6 +45,8 @@ export type ApiJobRow = {
   /** Platform key sealed with SESSION_SECRET while a studio job is in flight.
       NULL on every /api/v1 row, which keeps its own client in charge. */
   sealed_credentials: string | null;
+  /** Team workspace this studio job belongs to. Null for personal and token runs. */
+  team_id?: number | null;
   /** Consecutive polls that could not reach the platform. */
   attempts: number;
   idempotency_key: string | null;
@@ -55,7 +57,7 @@ export type ApiJobRow = {
 type JobPacket = ApiJobRow & RowDataPacket;
 
 const SELECT_COLUMNS = `request_id, user_id, token_id, model_id, prompt, settings, kind, status, cost_usd, error,
-   result, sealed_credentials, attempts, idempotency_key, created_at, updated_at`;
+   result, sealed_credentials, attempts, idempotency_key, team_id, created_at, updated_at`;
 
 /** Statuses the platform never moves off again. */
 export const TERMINAL_JOB_STATUSES: readonly string[] = ["completed", "failed", "canceled", "cancelled"];
@@ -73,12 +75,13 @@ export async function createApiJob(input: {
   prompt?: string | null;
   settings?: Record<string, unknown> | null;
   sealedCredentials?: string | null;
+  teamId?: number | null;
 }): Promise<void> {
   await execute(
     `INSERT INTO api_jobs
        (request_id, user_id, token_id, model_id, prompt, settings, kind, status, cost_usd, result,
-        sealed_credentials, idempotency_key)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sealed_credentials, idempotency_key, team_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.requestId.slice(0, 128),
       input.userId,
@@ -92,6 +95,7 @@ export async function createApiJob(input: {
       input.result ? JSON.stringify(input.result) : null,
       input.sealedCredentials ?? null,
       input.idempotencyKey ? input.idempotencyKey.slice(0, 128) : null,
+      input.teamId ?? null,
     ],
   );
 }

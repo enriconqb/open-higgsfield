@@ -3,7 +3,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import { execute, queryOne } from "@/db/client";
 import { getModel } from "@/generation/catalog";
 import type { Surface } from "@/generation/catalog";
-import { isRunRecord, type RunRecord } from "@/openhiggsfield/history";
+import { isRunRecord, retainPlayedMedia, type RunRecord } from "@/openhiggsfield/history";
 import { ensureArchivedUrl, isArchivedMediaUrl } from "./archive-media";
 import { parseJobResult, type ApiJobResult, type ApiJobRow, type StoredImage } from "./api-jobs";
 import { uploadIdFrom } from "./local-upload";
@@ -193,6 +193,25 @@ async function archiveRemote(
   return { index, mime, bytes: 0, id, ...(ext ? { ext } : {}), ...source };
 }
 
+/** Keeps a finished file when a later save still has no URL. */
+async function keepExistingMedia(userId: number, record: RunRecord): Promise<RunRecord> {
+  const row = await queryOne<RowDataPacket & { payload: unknown }>(
+    `SELECT payload FROM generation_results WHERE user_id = ? AND client_id = ?`,
+    [userId, record.id],
+  );
+  if (!row) return record;
+  let payload = row.payload;
+  if (typeof payload === "string") {
+    try {
+      payload = JSON.parse(payload) as unknown;
+    } catch {
+      return record;
+    }
+  }
+  if (!isRunRecord(payload)) return record;
+  return retainPlayedMedia(payload, record);
+}
+
 /** Idempotent: one gallery row per (user, request id), refreshed in place. */
 export async function upsertGenerationResult(
   userId: number,
@@ -214,12 +233,19 @@ export async function upsertGenerationResult(
     [userId],
   );
   if (owner?.username && !stored.createdBy) stored.createdBy = owner.username;
+  const kept = await keepExistingMedia(userId, stored);
+  const payloadSql = `IF(
+         JSON_LENGTH(JSON_EXTRACT(generation_results.payload, '$.urls')) > 0
+         AND (JSON_LENGTH(JSON_EXTRACT(VALUES(payload), '$.urls')) IS NULL OR JSON_LENGTH(JSON_EXTRACT(VALUES(payload), '$.urls')) = 0),
+         generation_results.payload,
+         VALUES(payload)
+       )`;
   if (inWorkspace || teamFromToken != null) {
     await execute(
       `INSERT INTO generation_results (user_id, team_id, created_by, client_id, payload)
        VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE payload = VALUES(payload), team_id = VALUES(team_id), created_by = COALESCE(generation_results.created_by, VALUES(created_by)), updated_at = CURRENT_TIMESTAMP`,
-      [userId, teamId, userId, stored.id, JSON.stringify(stored)],
+       ON DUPLICATE KEY UPDATE payload = ${payloadSql}, team_id = VALUES(team_id), created_by = COALESCE(generation_results.created_by, VALUES(created_by)), updated_at = CURRENT_TIMESTAMP`,
+      [userId, teamId, userId, kept.id, JSON.stringify(kept)],
     ).catch((caught) => {
       console.error("[gallery] upsert failed", caught instanceof Error ? caught.message : caught);
     });
@@ -230,8 +256,8 @@ export async function upsertGenerationResult(
   await execute(
     `INSERT INTO generation_results (user_id, created_by, client_id, payload)
      VALUES (?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE payload = VALUES(payload), created_by = COALESCE(generation_results.created_by, VALUES(created_by)), updated_at = CURRENT_TIMESTAMP`,
-    [userId, userId, stored.id, JSON.stringify(stored)],
+     ON DUPLICATE KEY UPDATE payload = ${payloadSql}, created_by = COALESCE(generation_results.created_by, VALUES(created_by)), updated_at = CURRENT_TIMESTAMP`,
+    [userId, userId, kept.id, JSON.stringify(kept)],
   ).catch((caught) => {
     console.error("[gallery] upsert failed", caught instanceof Error ? caught.message : caught);
   });
@@ -294,7 +320,7 @@ async function mirrorJob(userId: number, job: ApiJobRow, mode: "api" | "studio")
       mode === "api"
         ? [apiRecord(job, images, videoUrl, videoSourceUrl, audioUrl, audioSourceUrl, surface)]
         : studioRecords(job, images, videoUrl, videoSourceUrl, audioUrl, audioSourceUrl, surface);
-    const teamFromToken = mode === "api" ? await teamIdForToken(job.token_id) : null;
+    const teamFromToken = mode === "api" ? await teamIdForToken(job.token_id) : job.team_id == null ? null : Number(job.team_id);
     for (const record of records) await upsertGenerationResult(userId, record, teamFromToken);
   } catch (caught) {
     console.error("[gallery] mirror failed", caught instanceof Error ? caught.message : caught);
