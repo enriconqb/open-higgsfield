@@ -153,12 +153,29 @@ export async function providerLinkAlive(url: string, headers?: Record<string, st
 async function referenceUrl(item: MediaItem, apiKey: string | undefined): Promise<string> {
   if (!item.sourceUrl || !/^https:\/\//i.test(item.sourceUrl)) return item.url;
   const alive = await providerLinkAlive(item.sourceUrl, probeHeaders(item.sourceUrl, apiKey));
-  return chooseReferenceUrl(item.url, item.sourceUrl, alive);
+  const chosen = chooseReferenceUrl(item.url, item.sourceUrl, alive);
+  if (chosen !== item.sourceUrl) return chosen;
+  /* Seedance trusts a Seedream face only as the original bytes in a data URL.
+     The provider file URL is a re-host, and that form is rejected. */
+  return (await unmodifiedDataUrl(chosen)) ?? chosen;
+}
+
+async function unmodifiedDataUrl(url: string): Promise<string | null> {
+  try {
+    const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(20_000) });
+    if (!response.ok) return null;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const mime = sniffImageMime(bytes);
+    if (!mime) return null;
+    return `data:${mime};base64,${bytes.toString("base64")}`;
+  } catch {
+    return null;
+  }
 }
 
 /** Local files are not reachable by OpenRouter, so the server reads them and
-    sends a data URL. A provider link that still answers is sent instead, so a
-    Seedream file is not replaced by a local copy. */
+    sends a data URL. A live Seedream link is fetched and sent as those exact
+    bytes, not as another copy of the file. */
 export async function inlineLocalMedia(plane: GenerationPlane, apiKey?: string): Promise<GenerationPlane> {
   const media: GenerationPlane["media"] = {};
   for (const [role, items] of Object.entries(plane.media) as Array<[MediaRole, GenerationPlane["media"][MediaRole]]>) {
