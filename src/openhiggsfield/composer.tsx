@@ -19,7 +19,7 @@ import { useSettings } from "@/generation/stores/settings";
 
 import { swatchFor } from "./artwork";
 import { AssetPicker } from "./asset-picker";
-import { clipSeconds, editsClip, knownClipSeconds } from "./clip-length";
+import { clipSeconds, editsClip, knownClipSeconds, rememberClipSeconds } from "./clip-length";
 import { PROMPT_PLACEHOLDERS, countSetting } from "./data";
 import type { RunRecord } from "./history";
 import { ArrowUpIcon, CaretDownIcon, CloseIcon, MinusIcon, PlusIcon, WarningIcon } from "./icons";
@@ -254,6 +254,27 @@ export function Composer({
       live = false;
     };
   }, [keyKind, model.id]);
+  const videoUrls = tray.items.filter((item) => item.role === "video").map((item) => item.url);
+  const [clipLengths, setClipLengths] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let cancelled = false;
+    for (const url of videoUrls) {
+      const known = knownClipSeconds(url);
+      if (known) {
+        setClipLengths((prev) => (prev[url] === known ? prev : { ...prev, [url]: known }));
+        continue;
+      }
+      void clipSeconds(url).then((seconds) => {
+        if (cancelled || seconds === null) return;
+        rememberClipSeconds(url, seconds);
+        setClipLengths((prev) => ({ ...prev, [url]: seconds }));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [videoUrls.join("\n")]);
+  const referenceSeconds = videoUrls.reduce((sum, url) => sum + (clipLengths[url] ?? knownClipSeconds(url) ?? 0), 0);
   const referenceCounts = tray.items.reduce(
     (counts, item) => {
       if (item.role === "video") counts.videos += 1;
@@ -272,6 +293,7 @@ export function Composer({
         images: referenceCounts.images,
         videos: referenceCounts.videos,
         audios: referenceCounts.audios,
+        referenceSeconds,
         batch: batchValue,
         characters: prompt.text.length,
       })

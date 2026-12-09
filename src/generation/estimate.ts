@@ -24,6 +24,8 @@ export type EstimateInput = {
   images: number;
   videos: number;
   audios: number;
+  /** Seconds of attached reference video. Seedance bills these on top of the output. */
+  referenceSeconds?: number;
   batch: number;
   /** Billable TTS script length (`plane.prompt.text.length`). */
   characters?: number;
@@ -150,10 +152,15 @@ function tokenUsd(
   input: EstimateInput,
   duration: number,
 ): number {
-  const rate = tokenRate(skus, input.resolution, input.audio, input.videos > 0);
+  const videoInput = input.videos > 0;
+  const rate = tokenRate(skus, input.resolution, input.audio, videoInput);
   const frame = frameSize(sizes, input.resolution, input.aspectRatio);
-  if (rate === undefined || !frame || duration <= 0) return 0;
-  return ((frame.width * frame.height * duration * FPS) / 1024) * rate;
+  const reference = videoInput ? Math.max(0, input.referenceSeconds ?? 0) : 0;
+  const billed = duration + reference;
+  if (rate === undefined || !frame || billed <= 0) return 0;
+  /* The encoder writes duration×24 frames plus the closing frame. */
+  const frames = billed * FPS + 1;
+  return Math.floor((frame.width * frame.height * frames) / 1024) * rate;
 }
 
 function tokenRate(
@@ -183,11 +190,31 @@ function tokenScore(key: string, resolution: string, audio: boolean | undefined)
   return value;
 }
 
+/** Pixels Seedance actually encodes. The fast model's advertised list says 480×640 and 854×480. */
+const SEEDANCE_FRAME: Record<string, { width: number; height: number }> = {
+  "480p 21:9": { width: 992, height: 432 },
+  "480p 16:9": { width: 864, height: 496 },
+  "480p 4:3": { width: 752, height: 560 },
+  "480p 1:1": { width: 640, height: 640 },
+  "480p 3:4": { width: 560, height: 752 },
+  "480p 9:16": { width: 496, height: 864 },
+  "720p 21:9": { width: 1470, height: 630 },
+  "720p 16:9": { width: 1280, height: 720 },
+  "720p 4:3": { width: 1112, height: 834 },
+  "720p 1:1": { width: 960, height: 960 },
+  "720p 3:4": { width: 834, height: 1112 },
+  "720p 9:16": { width: 720, height: 1280 },
+};
+
+const SEEDANCE_MARK = new Set(["854x480", "480x640", "864x496", "560x752", "496x864", "752x560"]);
+
 function frameSize(
   sizes: string[] | undefined,
   resolution: string | undefined,
   aspectRatio: string | undefined,
 ): { width: number; height: number } | null {
+  const official = SEEDANCE_FRAME[`${(resolution ?? "").toLowerCase()} ${aspectRatio ?? ""}`];
+  if (official && (sizes ?? []).some((size) => SEEDANCE_MARK.has(size))) return official;
   const tier = SHORT_SIDE[(resolution ?? "720p").toLowerCase()];
   if (!tier) return null;
   const parsed = (sizes ?? []).flatMap((size) => {
