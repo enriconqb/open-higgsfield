@@ -2,6 +2,7 @@ import { withBasePath } from "@/base-path";
 
 import { toAuthorizationHeader } from "./credentials";
 import { openRouterFetch } from "./openrouter-fetch";
+import { playableSpeech } from "./speech-container";
 
 const DEFAULT_BASE = "https://openrouter.ai/api/v1";
 
@@ -195,13 +196,13 @@ export function createPlatformClient(options: PlatformClientOptions) {
         return { status: immediate.status, requestId, statusUrl: "", cancelUrl: "", immediate };
       }
       const contentType = response.headers.get("Content-Type") || speechMime(input.response_format);
-      const mime = contentType.split(";")[0]?.trim() || "audio/mpeg";
-      const dataUrl = `data:${mime};base64,${bytes.toString("base64")}`;
+      const playable = playableSpeech(bytes, contentType);
+      const dataUrl = `data:${playable.mime};base64,${playable.bytes.toString("base64")}`;
       console.info("[platform] response", {
         method: "POST",
         url,
         status: response.status,
-        body: { bytes: bytes.byteLength, mime },
+        body: { bytes: playable.bytes.byteLength, mime: playable.mime },
       });
       const immediate: GenerationStatus = {
         status: "completed",

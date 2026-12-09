@@ -4,6 +4,7 @@ import { access, mkdir, writeFile } from "fs/promises";
 import type { RunRecord } from "@/openhiggsfield/history";
 
 import { sniffImageMime, uploadFilePath, uploadMaxBytes, uploadRoot, uploadTypePath } from "./local-upload";
+import { playableSpeech } from "./speech-container";
 
 const ARCHIVE_TIMEOUT_MS = 120_000;
 
@@ -42,7 +43,7 @@ export function dataAudioBytes(url: string): { bytes: Buffer; mime: string } | n
   const bytes = Buffer.from(match[2].replace(/\s/g, ""), "base64");
   if (!bytes.byteLength) return null;
   const mime = match[1] === "audio/mp3" ? "audio/mpeg" : match[1];
-  return { bytes, mime };
+  return playableSpeech(bytes, mime);
 }
 
 function uploadIdFromHash(bytes: Buffer): string {

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 import { AuthRequiredError, requireActiveUser } from "@/auth/guard";
 import { sniffImageMime, uploadFilePath, uploadTypePath } from "@/generation/local-upload";
+import { playableSpeech } from "@/generation/speech-container";
 import { mediaTokenMatches } from "@/generation/public-media";
 
 /* Uploaded files carry a UUID name, so the shape is the traversal guard: an id
@@ -38,11 +39,14 @@ export async function GET(
   }
 
   try {
-    const bytes = await readFile(uploadFilePath(id));
+    const stored = await readFile(uploadFilePath(id));
     const sidecar = await readFile(uploadTypePath(id), "utf8").catch(() => "");
-    return new NextResponse(bytes, {
+    const image = sniffImageMime(stored);
+    const speech = image ? null : playableSpeech(stored, sidecar.trim());
+    const bytes = speech?.bytes ?? stored;
+    return new NextResponse(new Uint8Array(bytes), {
       headers: {
-        "Content-Type": sniffImageMime(bytes) ?? (sidecar.trim() || "application/octet-stream"),
+        "Content-Type": image ?? speech?.mime ?? (sidecar.trim() || "application/octet-stream"),
         "Content-Length": String(bytes.byteLength),
         /* The name is a UUID and the bytes never change, but the file is one
            account's material — private, and only this browser holds it. */
