@@ -65,6 +65,7 @@ function estimateVideo(skus: Record<string, number>, sizes: string[] | undefined
   const perSecond = outputPerSecond(skus, input.resolution, input.audio, input.videos > 0);
   const tokens = perSecond === undefined ? tokenUsd(skus, sizes, input, duration) : 0;
   let total = perSecond !== undefined && duration > 0 ? perSecond * duration : tokens;
+  total += inputVideoSecondsUsd(skus, input);
   total += imageInputRate(skus) * input.images;
   total +=
     (firstSku(
@@ -249,6 +250,16 @@ function aspectNumber(value: string | undefined): number | null {
   const height = Number(match[2]);
   if (!width || !height) return null;
   return width / height;
+}
+
+function inputVideoSecondsUsd(skus: Record<string, number>, input: EstimateInput): number {
+  const seconds = input.videos > 0 ? Math.max(0, input.referenceSeconds ?? 0) : 0;
+  if (seconds <= 0) return 0;
+  const entries = Object.entries(skus).filter(([key]) => key.startsWith("input_video_seconds"));
+  if (!entries.length) return 0;
+  const tier = videoTier((input.resolution ?? "").toLowerCase());
+  const exact = tier ? entries.find(([key]) => key.includes(tier)) : undefined;
+  return (exact?.[1] ?? entries[0][1]) * seconds;
 }
 
 function imageInputRate(skus: Record<string, number>): number {

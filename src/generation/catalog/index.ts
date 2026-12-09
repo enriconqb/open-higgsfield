@@ -5,6 +5,7 @@ import { grokImagine2 } from "./grok-imagine-2";
 import { grokImagineVideo15 } from "./grok-imagine-video-1.5";
 import { happyHorse1 } from "./happy-horse-1";
 import { happyHorse11 } from "./happy-horse-1.1";
+import { happyWan } from "./happy-wan";
 import { ideogram4 } from "./ideogram-4";
 import { kling25 } from "./kling-2.5";
 import { kling26 } from "./kling-2.6";
@@ -73,6 +74,7 @@ export const MODELS: readonly ModelEntry[] = [
   recraft41,
   qwenImage3,
   zImageTurbo,
+  happyWan,
   wan3,
   wan3Prime,
   wan27,

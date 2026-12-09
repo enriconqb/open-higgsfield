@@ -55,8 +55,15 @@ function mapVideo(plane: GenerationPlane, slug: string, seedance: boolean): Reco
     ];
     return { ...body, ...(references.length ? { input_references: references } : {}) };
   }
-  const references = seedance ? seedanceReferencesOf(plane) : imageReferences(urls(plane, "reference"));
+  const references = seedance
+    ? seedanceReferencesOf(plane)
+    : slug === "alibaba/happywan"
+      ? mixedReferences(plane)
+      : imageReferences(urls(plane, "reference"));
   const frames = frameImages(urls(plane, "start")[0], urls(plane, "end")[0]);
+  if (slug === "alibaba/happywan" && frames.length && references.length) {
+    throw new Error("HappyWan takes a start or end frame, or reference media, not both.");
+  }
 
   if (seedance) {
     if (references.length) body.input_references = references;
@@ -70,6 +77,10 @@ function mapVideo(plane: GenerationPlane, slug: string, seedance: boolean): Reco
 }
 
 function seedanceReferencesOf(plane: GenerationPlane) {
+  return mixedReferences(plane);
+}
+
+function mixedReferences(plane: GenerationPlane) {
   return [
     ...imageReferences(urls(plane, "reference")),
     ...urls(plane, "video").map((url) => ({ type: "video_url", video_url: { url } })),
