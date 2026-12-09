@@ -471,6 +471,7 @@ export function Composer({
             onApply={tray.apply}
             onForget={tray.forgetUpload}
             onRestore={tray.restoreUpload}
+            onFavoriteUpload={tray.favoriteUpload}
             onClose={() => setOverlay(null)}
           />
         )}

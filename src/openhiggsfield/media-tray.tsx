@@ -50,6 +50,8 @@ export interface MediaTray {
   forgetUpload: (id: string) => void;
   /** Put a forgotten upload back on the shelf. */
   restoreUpload: (record: UploadRecord) => void;
+  /** Keep or drop one upload on the Favorites shelf. */
+  favoriteUpload: (id: string) => void;
 }
 
 export function useMediaTray(
@@ -200,7 +202,27 @@ export function useMediaTray(
     setUploads((prev) => rememberUpload(prev, record));
   }
 
-  return { roles, items: media.items, uploads, staged, uploading, allFull, input, receive, begin, apply, forgetUpload, restoreUpload };
+  function favoriteUpload(id: string) {
+    setUploads((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, favorite: row.favorite === true ? undefined : true } : row)),
+    );
+  }
+
+  return {
+    roles,
+    items: media.items,
+    uploads,
+    staged,
+    uploading,
+    allFull,
+    input,
+    receive,
+    begin,
+    apply,
+    forgetUpload,
+    restoreUpload,
+    favoriteUpload,
+  };
 }
 
 const ROLE_ORDER: Record<"image" | "video" | "audio", MediaRole[]> = {

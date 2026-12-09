@@ -12,6 +12,8 @@ export interface UploadRecord {
       alt text, the only handle a plain grey PNG has. */
   name: string;
   createdAt: number;
+  /** Kept on the Favorites shelf. Local to this browser, like the upload itself. */
+  favorite?: boolean;
 }
 
 export const UPLOADS_KEY = "uploads.v1";
@@ -54,7 +56,10 @@ export function mergeUploads(stored: UploadRecord[], live: UploadRecord[]): Uplo
   const byId = new Map<string, UploadRecord>();
   for (const row of [...stored, ...live]) {
     const prev = byId.get(row.id);
-    if (!prev || row.createdAt >= prev.createdAt) byId.set(row.id, row);
+    if (!prev || row.createdAt >= prev.createdAt) {
+      const favorite = row.favorite === true || prev?.favorite === true;
+      byId.set(row.id, favorite ? { ...row, favorite: true } : row);
+    }
   }
   return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_RECORDS);
 }
@@ -122,5 +127,12 @@ function coerceUpload(value: unknown): UploadRecord | null {
     record.kind === "video" || record.kind === "audio" || record.kind === "image"
       ? record.kind
       : "image";
-  return { id: record.id, url: record.url, kind, name: record.name, createdAt: record.createdAt };
+  return {
+    id: record.id,
+    url: record.url,
+    kind,
+    name: record.name,
+    createdAt: record.createdAt,
+    ...(record.favorite === true ? { favorite: true } : {}),
+  };
 }

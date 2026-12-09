@@ -44,6 +44,7 @@ interface Asset {
   title: string;
   /** Present only for a file on the Uploads shelf, so it can be previewed and removed. */
   uploadId?: string;
+  favorite?: boolean;
   /** The run's layered-gradient art, so a tile whose media is slow to arrive or
       has aged off the platform's CDN is still a picture rather than a hole. */
   art?: string;
@@ -70,6 +71,7 @@ export function AssetPicker({
   onApply,
   onForget,
   onRestore,
+  onFavoriteUpload,
   onClose,
 }: {
   model: ModelEntry;
@@ -89,6 +91,7 @@ export function AssetPicker({
   onApply: (role: MediaRole, picks: { url: string; sourceUrl?: string }[]) => void;
   onForget: (id: string) => void;
   onRestore: (record: UploadRecord) => void;
+  onFavoriteUpload: (id: string) => void;
   onClose: () => void;
 }) {
   const roles = rolesOf(model);
@@ -121,6 +124,7 @@ export function AssetPicker({
           kind: record.kind,
           title: record.name,
           uploadId: record.id,
+          ...(record.favorite ? { favorite: true } : {}),
         })),
     [uploads, kind],
   );
@@ -155,8 +159,11 @@ export function AssetPicker({
         if (kept) favorites.push(asset);
       });
     }
+    for (const asset of uploadAssets) {
+      if (asset.favorite) favorites.push(asset);
+    }
     return { runAssets: runs, favoriteAssets: favorites };
-  }, [author, favoriteUserId, history, kind, team, viewerName]);
+  }, [author, favoriteUserId, history, kind, team, uploadAssets, viewerName]);
 
   const shelf: Source =
     source ?? (uploadAssets.length === 0 && runAssets.length > 0 ? "generations" : "uploads");
@@ -444,6 +451,7 @@ export function AssetPicker({
                   onToggle={toggle}
                   onPreview={asset.uploadId ? () => setPreview(asset) : undefined}
                   onDelete={asset.uploadId ? () => setPendingDelete(asset) : undefined}
+                  onFavorite={asset.uploadId ? () => onFavoriteUpload(asset.uploadId!) : undefined}
                 />
               );
             })}
@@ -502,7 +510,7 @@ function emptyCopy(source: Source, kind: AssetKind): { title: string; hint: stri
   if (source === "favorites") {
     return {
       title: `No favorite ${kind} yet`,
-      hint: "Press the heart on a finished run in the gallery and it shows up on this shelf.",
+      hint: "Press the heart on an upload or a finished run and it stays on this shelf.",
     };
   }
   if (kind === "audio") {
@@ -527,6 +535,7 @@ const AssetTile = memo(function AssetTile({
   onToggle,
   onPreview,
   onDelete,
+  onFavorite,
 }: {
   asset: Asset;
   picked: boolean;
@@ -534,6 +543,7 @@ const AssetTile = memo(function AssetTile({
   onToggle: (url: string) => void;
   onPreview?: () => void;
   onDelete?: () => void;
+  onFavorite?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -605,8 +615,19 @@ const AssetTile = memo(function AssetTile({
         <CheckIcon size={12} />
       </span>
 
-      {(onPreview || onDelete) && (
+      {(onPreview || onDelete || onFavorite) && (
         <span className="ohf-asset-tools">
+          {onFavorite && (
+            <button
+              type="button"
+              className="ohf-asset-tool"
+              aria-label={asset.favorite ? `Unfavorite ${asset.title}` : `Favorite ${asset.title}`}
+              aria-pressed={asset.favorite === true}
+              onClick={onFavorite}
+            >
+              <HeartIcon size={12} filled={asset.favorite === true} />
+            </button>
+          )}
           {onPreview && (
             <button type="button" className="ohf-asset-tool" aria-label={`Preview ${asset.title}`} onClick={onPreview}>
               <EyeIcon size={12} />
