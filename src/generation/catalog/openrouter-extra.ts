@@ -27,6 +27,7 @@ export const OPENROUTER_EXTRAS: readonly ModelEntry[] = [
   imageModel("or-qwen-qwen-image-2-1-pro", "Qwen Image 2.1 Pro", { text: "qwen/qwen-image-2.1-pro" }),
   imageModel("or-krea-k3-edit", "K3 Edit", { text: "krea/k3-edit" }),
   imageModel("or-black-forest-labs-flux-3-image-klein", "FLUX 3 Image Klein", { text: "black-forest-labs/flux-3-image-klein" }),
+  nanoBanana3(),
   imageModel("or-google-gemini-nano-banana-2-1", "Nano Banana 2.1", { text: "google/gemini-nano-banana-2.1" }),
   imageModel("or-tencent-hy-image-v3-5-preview", "Hy Image 3.5 Preview", { text: "tencent/hy-image-v3.5-preview" }),
   imageModel("or-bytedance-seed-seedream-5-5", "Seedream 5.5", { text: "bytedance-seed/seedream-5-5" }),
@@ -101,6 +102,7 @@ export const OPENROUTER_EXTRA_SLUGS: Record<string, string> = {
   "or-qwen-qwen-image-2-1-pro": "qwen/qwen-image-2.1-pro",
   "or-krea-k3-edit": "krea/k3-edit",
   "or-black-forest-labs-flux-3-image-klein": "black-forest-labs/flux-3-image-klein",
+  "or-google-gemini-nano-banana-3": "google/gemini-nano-banana-3",
   "or-google-gemini-nano-banana-2-1": "google/gemini-nano-banana-2.1",
   "or-tencent-hy-image-v3-5-preview": "tencent/hy-image-v3.5-preview",
   "or-bytedance-seed-seedream-5-5": "bytedance-seed/seedream-5-5",
@@ -156,6 +158,24 @@ export const OPENROUTER_EXTRA_SLUGS: Record<string, string> = {
   "or-openai-gpt-5-image": "openai/gpt-5-image",
   "or-google-gemini-2-5-flash-image": "google/gemini-2.5-flash-image",
 };
+
+function nanoBanana3(): ModelEntry {
+  const base = imageModel("or-google-gemini-nano-banana-3", "Nano Banana 3", {
+    text: "google/gemini-nano-banana-3",
+  });
+  return {
+    ...base,
+    roles: { reference: 14 },
+    settings: {
+      aspectRatio: {
+        type: "enum",
+        values: ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"],
+        default: "1:1",
+      },
+      resolution: { type: "enum", values: ["1K", "2K", "4K"], default: "1K" },
+    },
+  };
+}
 
 function sunburstImage(): ModelEntry {
   const base = imageModel("or-openai-gpt-image-2-5-sunburst", "GPT Image 2.5 Sunburst", {

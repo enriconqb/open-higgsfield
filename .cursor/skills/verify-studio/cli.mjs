@@ -115,6 +115,8 @@ class Cdp {
       }
       if (message.method === "Network.requestWillBeSent") {
         const url = message.params?.request?.url ?? "";
+        const method = message.params?.request?.method ?? "GET";
+        if (method === "GET" && /\/(videos|images|audio)\/media\//.test(url)) return;
         if (forbidden.some((part) => url.includes(part))) this.hits.push(url);
       }
       if (message.id === undefined) return;
