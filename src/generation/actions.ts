@@ -71,6 +71,8 @@ export async function submitGeneration(
   plane: GenerationPlane,
 ): Promise<ActionResult<QueuedGeneration>> {
   return run(async () => {
+    const { syncModelRoster } = await import("./roster-store");
+    await syncModelRoster(false);
     const context = await sessionContext();
     const { reserveTeamSpend } = await import("@/teams/spend");
     await reserveTeamSpend(context.userId, plane);

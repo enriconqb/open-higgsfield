@@ -3,6 +3,7 @@ import { jobNeedsPoll, jobResponse, refreshJob, requireJob } from "@/app/api/v1/
 import { submitGeneration } from "@/app/api/v1/_lib/submit-generation";
 import { getApiKeyRow } from "@/auth/users";
 import { modelsFor } from "@/generation/catalog";
+import { syncModelRoster } from "@/generation/roster-store";
 import { readModelMarks } from "@/models/actions";
 import { sortModelsByMark, type ModelMark } from "@/models/marks";
 
@@ -119,7 +120,8 @@ async function callTool(
     const platform = keyRow?.provider ?? "openrouter";
     const marks: Partial<Record<string, ModelMark>> = await readModelMarks().catch(() => ({}));
     const surface = typeof args.surface === "string" ? args.surface : "";
-    const models = sortModelsByMark(modelsFor(platform), marks).filter((model) => !surface || model.surface === surface);
+    const listed = platform === "higgsfield" ? modelsFor("higgsfield") : await syncModelRoster(false);
+    const models = sortModelsByMark(listed, marks).filter((model) => !surface || model.surface === surface);
     return JSON.stringify({
       platform,
       models: models.map((model) => ({ id: model.id, surface: model.surface, label: model.label })),

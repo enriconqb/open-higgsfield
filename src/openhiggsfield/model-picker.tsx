@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
 import { modelsFor } from "@/generation/catalog";
+import { installRoster } from "@/generation/catalog/roster";
 import type { ModelEntry, Surface } from "@/generation/catalog";
+import { loadModelRoster } from "@/generation/roster-actions";
 import type { KeyProvider } from "@/generation/credentials";
 import { unwrap } from "@/lib/action-result";
 import { listModelMarks } from "@/models/actions";
@@ -30,6 +32,7 @@ export function ModelPicker({
 }) {
   const [search, setSearch] = useState("");
   const [marks, setMarks] = useState<Partial<Record<string, ModelMark>>>({});
+  const [roster, setRoster] = useState<readonly ModelEntry[] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -49,12 +52,32 @@ export function ModelPicker({
   }, []);
 
   useEffect(() => {
+    if (keyKind === "higgsfield") return;
+    let live = true;
+    void loadModelRoster()
+      .then(unwrap)
+      .then((models) => {
+        if (!live) return;
+        installRoster(models);
+        window.sessionStorage.setItem("ohf.model-roster", JSON.stringify(models));
+        setRoster(models);
+      })
+      .catch(() => {
+        if (live) setRoster(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [keyKind]);
+
+  useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
   const query = search.trim().toLowerCase();
+  const source = keyKind === "higgsfield" ? modelsFor("higgsfield") : (roster ?? modelsFor("openrouter"));
   const catalog = sortModelsByMark(
-    modelsFor(keyKind === "higgsfield" ? "higgsfield" : "openrouter").filter((model) => model.surface === surface),
+    source.filter((model) => model.surface === surface),
     marks,
   );
   /* The description is searchable too: "references", "4K" and "audio" are how

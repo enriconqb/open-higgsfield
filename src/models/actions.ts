@@ -4,6 +4,7 @@ import type { RowDataPacket } from "mysql2/promise";
 
 import { requireSuperadmin } from "@/auth/guard";
 import { modelsFor } from "@/generation/catalog";
+import { syncModelRoster } from "@/generation/roster-store";
 import type { Surface } from "@/generation/catalog";
 import { execute, queryRows } from "@/db/client";
 import { run, type ActionResult } from "@/lib/action-result";
@@ -28,10 +29,11 @@ export async function readModelMarks(): Promise<Partial<Record<string, ModelMark
   return marks;
 }
 
-function studioModels() {
+async function studioModels() {
   const seen = new Set<string>();
+  const openrouter = await syncModelRoster(false).catch(() => modelsFor("openrouter"));
   const list = [];
-  for (const model of [...modelsFor("higgsfield"), ...modelsFor("openrouter")]) {
+  for (const model of [...modelsFor("higgsfield"), ...openrouter]) {
     if (seen.has(model.id)) continue;
     seen.add(model.id);
     list.push(model);
@@ -54,7 +56,7 @@ export async function adminListModels(): Promise<ActionResult<ManagedModel[]>> {
   return run(async () => {
     await requireSuperadmin();
     const marks = await readModelMarks();
-    return studioModels().map((model) => ({
+    return (await studioModels()).map((model) => ({
       id: model.id,
       label: model.label,
       surface: model.surface,
@@ -70,7 +72,7 @@ export async function adminSetModelMark(input: {
   return run(async () => {
     await requireSuperadmin();
     const modelId = input.modelId.trim().slice(0, 128);
-    if (!modelId || !studioModels().some((model) => model.id === modelId)) {
+    if (!modelId || !(await studioModels()).some((model) => model.id === modelId)) {
       throw new Error("Unknown model");
     }
     if (input.status === null) {
@@ -85,7 +87,7 @@ export async function adminSetModelMark(input: {
       );
     }
     const marks = await readModelMarks();
-    return studioModels().map((model) => ({
+    return (await studioModels()).map((model) => ({
       id: model.id,
       label: model.label,
       surface: model.surface,

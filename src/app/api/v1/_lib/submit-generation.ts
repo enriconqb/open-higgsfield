@@ -34,6 +34,8 @@ export async function submitGeneration(
   }
 
   const plane = buildPlane(body);
+  const { syncModelRoster } = await import("@/generation/roster-store");
+  await syncModelRoster(false);
   const kind = getModel(plane.model).surface;
   const queued = await submitPlane(context, plane);
   const immediate = queued.immediate;

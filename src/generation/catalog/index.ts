@@ -40,6 +40,7 @@ import { seedance25, seedance25Edit, seedance25Extend } from "./seedance-2.5";
 import { OPENROUTER_EXTRAS } from "./openrouter-extra";
 import { OPENROUTER_SPEECH_EXTRAS } from "./openrouter-speech-extra";
 import { listedOnOpenRouter, openRouterSlug, openRouterSlugOrder } from "./openrouter-slugs";
+import { runtimeModel } from "./roster";
 import { soul2, soulCinema } from "./soul";
 import { TTS_MODELS } from "./tts";
 import type { ModelEntry } from "./types";
@@ -125,8 +126,12 @@ export function modelsFor(kind: "higgsfield" | "openrouter" | null): readonly Mo
   return ordered;
 }
 
+export function tunedOpenRouterModels(): ModelEntry[] {
+  return ALL_MODELS.filter((entry) => listedOnOpenRouter(entry.id));
+}
+
 export function getModel(id: string): ModelEntry {
-  const model = ALL_MODELS.find((entry) => entry.id === id);
+  const model = runtimeModel(id) ?? ALL_MODELS.find((entry) => entry.id === id);
   if (!model) throw new Error(`Unknown model: ${id}`);
   return model;
 }

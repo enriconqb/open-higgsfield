@@ -1,4 +1,5 @@
 import { OPENROUTER_EXTRA_SLUGS } from "./openrouter-extra";
+import { runtimeSlug } from "./roster";
 import {
   OPENROUTER_SPEECH_EXTRA_SLUGS,
   OPENROUTER_SPEECH_SLUG_ORDER,
@@ -42,7 +43,7 @@ const SLUGS: Record<string, string> = {
 };
 
 export function openRouterSlug(modelId: string): string {
-  const slug = SLUGS[modelId] ?? OPENROUTER_EXTRA_SLUGS[modelId] ?? OPENROUTER_SPEECH_EXTRA_SLUGS[modelId];
+  const slug = SLUGS[modelId] ?? OPENROUTER_EXTRA_SLUGS[modelId] ?? OPENROUTER_SPEECH_EXTRA_SLUGS[modelId] ?? runtimeSlug(modelId);
   if (!slug) throw new Error(`No OpenRouter model for ${modelId}`);
   return slug;
 }

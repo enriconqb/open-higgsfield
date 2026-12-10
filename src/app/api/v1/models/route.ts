@@ -1,6 +1,7 @@
 import { requireApiIdentity } from "@/auth/api-auth";
 import { getApiKeyRow } from "@/auth/users";
 import { modelsFor } from "@/generation/catalog";
+import { syncModelRoster } from "@/generation/roster-store";
 import { readModelMarks } from "@/models/actions";
 import { sortModelsByMark, type ModelMark } from "@/models/marks";
 
@@ -17,7 +18,7 @@ export async function GET(request: Request): Promise<Response> {
     const keyRow = await getApiKeyRow(identity.userId);
     const platform = keyRow?.provider ?? "openrouter";
     const marks: Partial<Record<string, ModelMark>> = await readModelMarks().catch(() => ({}));
-    const models = sortModelsByMark(modelsFor(platform), marks);
+    const models = sortModelsByMark(platform === "higgsfield" ? modelsFor("higgsfield") : await syncModelRoster(false), marks);
     return jsonOk({
       platform,
       hasPlatformKey: keyRow !== null,

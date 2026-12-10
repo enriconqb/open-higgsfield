@@ -18,6 +18,8 @@ import type { PublicUser, UserRole, UserStatus } from "@/auth/types";
 import { hasStudioAdminAccess } from "@/auth/types";
 import { unwrap } from "@/lib/action-result";
 import type { KeyProvider } from "@/generation/credentials";
+import { loadModelRoster, refreshModelRoster } from "@/generation/roster-actions";
+import type { ModelEntry } from "@/generation/catalog";
 
 import { CloseIcon, CheckIcon, ClockIcon, KeyIcon, TrashIcon } from "./icons";
 
@@ -46,6 +48,8 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
   const [roleOpen, setRoleOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [roster, setRoster] = useState<ModelEntry[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     ref.current?.showModal();
@@ -69,6 +73,10 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
         setSelfRole(state.user.role);
         const list = unwrap(await adminListUsers());
         if (live) setUsers(list);
+        if (state.user.role === "superadmin") {
+          const models = unwrap(await loadModelRoster());
+          if (live) setRoster(models);
+        }
       } catch (caught) {
         if (live) setError(caught instanceof Error ? caught.message : "Could not load users");
       }
@@ -178,6 +186,32 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div className="ohf-manage-body ohf-scroll">
+          {selfRole === "superadmin" && (
+            <div className="ohf-users-toolbar">
+              <div>
+                <div className="ohf-keys-title">Model Management</div>
+                <p className="ohf-keys-copy">
+                  {roster ? `${roster.length} models on the shared roster.` : "Loading the roster…"}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="ohf-keys-save"
+                disabled={refreshing}
+                onClick={() => {
+                  setRefreshing(true);
+                  setError(null);
+                  void refreshModelRoster()
+                    .then(unwrap)
+                    .then((models) => setRoster(models))
+                    .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Refresh failed"))
+                    .finally(() => setRefreshing(false));
+                }}
+              >
+                {refreshing ? "Refreshing…" : "Refresh roster"}
+              </button>
+            </div>
+          )}
           <div className="ohf-users-toolbar">
             <button type="button" className="ohf-keys-save" onClick={openCreate}>
               Create user

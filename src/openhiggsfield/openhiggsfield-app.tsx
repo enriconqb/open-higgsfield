@@ -13,7 +13,9 @@ import { rehostDataMedia } from "@/generation/upload";
 import { MissingCredentialsError } from "@/generation/credentials";
 import type { KeyProvider } from "@/generation/credentials";
 import { getModel, modelsFor } from "@/generation/catalog";
-import type { GenerationPlane, MediaItem, Surface } from "@/generation/catalog";
+import { installRoster } from "@/generation/catalog/roster";
+import { loadModelRoster } from "@/generation/roster-actions";
+import type { GenerationPlane, MediaItem, ModelEntry, Surface } from "@/generation/catalog";
 import { assemblePlane } from "@/generation/plane";
 import type { GenerationStatus } from "@/generation/platform";
 import { POLL_DEADLINE_MS, WatchAbandonedError, stopWatching, watchRequest } from "@/generation/poll";
@@ -214,11 +216,34 @@ function describeError(caught: unknown): string {
   return `Generation failed — ${message}. Try again; if it repeats, check the key in the sidebar.`;
 }
 
+function savedRoster(): void {
+  if (typeof window === "undefined") return;
+  const raw = window.sessionStorage.getItem("ohf.model-roster");
+  if (!raw) return;
+  try {
+    installRoster(JSON.parse(raw) as ModelEntry[]);
+  } catch {
+    window.sessionStorage.removeItem("ohf.model-roster");
+  }
+}
+
+function findKnownModel(id: string, surface: Surface, roster: readonly ModelEntry[] | null): ModelEntry {
+  const fromRoster = roster?.find((entry) => entry.id === id);
+  if (fromRoster) return fromRoster;
+  try {
+    return getModel(id);
+  } catch {
+    return roster?.find((entry) => entry.surface === surface) ?? modelsFor("higgsfield").find((entry) => entry.surface === surface) ?? modelsFor("higgsfield")[0]!;
+  }
+}
+
 export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: string }) {
+  savedRoster();
   const surface = useActive((state) => state.surface);
   const modelId = useActive((state) => state.model);
   const setModel = useActive((state) => state.setModel);
-  const model = getModel(modelId);
+  const [openRouterModels, setOpenRouterModels] = useState<readonly ModelEntry[] | null>(null);
+  const model = findKnownModel(modelId, surface, openRouterModels);
   const setSettings = useSettings((state) => state.set);
 
   const [history, setHistory] = useState<RunRecord[]>([]);
@@ -479,8 +504,25 @@ function persistLocal(records: RunRecord[]) {
   }, []);
 
   useEffect(() => {
+    if (!kindReady || keyKind === "higgsfield") return;
+    let live = true;
+    void loadModelRoster()
+      .then(unwrap)
+      .then((models) => {
+        if (!live) return;
+        installRoster(models);
+        window.sessionStorage.setItem("ohf.model-roster", JSON.stringify(models));
+        setOpenRouterModels(models);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [keyKind, kindReady]);
+
+  useEffect(() => {
     if (!storeReady || !kindReady) return;
-    const visible = modelsFor(keyKind === "higgsfield" ? "higgsfield" : "openrouter");
+    const visible = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
     const remembered = modelBySurface[surface] || modelId;
     if (visible.some((entry) => entry.id === remembered)) {
       if (remembered !== modelId) setModel(remembered);
@@ -488,7 +530,7 @@ function persistLocal(records: RunRecord[]) {
     }
     const next = visible.find((entry) => entry.surface === surface);
     if (next) setModel(next.id);
-  }, [keyKind, kindReady, modelBySurface, modelId, setModel, storeReady, surface]);
+  }, [keyKind, kindReady, modelBySurface, modelId, openRouterModels, setModel, storeReady, surface]);
 
   useEffect(() => {
     alive.current = true;
@@ -631,14 +673,13 @@ function persistLocal(records: RunRecord[]) {
       galleryRef.current?.scrollTo({ top: 0 });
       if (next !== "image" && next !== "video" && next !== "audio") return;
       if (next === surface) return;
-      const list = modelsFor(keyKind === "higgsfield" ? "higgsfield" : "openrouter").filter(
-        (entry) => entry.surface === next,
-      );
+      const source = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
+      const list = source.filter((entry) => entry.surface === next);
       const remembered = useActive.getState().modelBySurface[next];
       const pick = list.find((entry) => entry.id === remembered) ?? list[0];
       if (pick) setModel(pick.id);
     },
-    [keyKind, setModel, surface],
+    [keyKind, openRouterModels, setModel, surface],
   );
 
   /* Presses do not wait on each other. A press snapshots its own plane, opens
