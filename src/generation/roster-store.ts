@@ -59,6 +59,7 @@ async function writeStored(roster: StoredRoster): Promise<void> {
     );
   } catch (caught) {
     console.error("[model-roster] write failed", caught);
+    throw caught;
   }
 }
 

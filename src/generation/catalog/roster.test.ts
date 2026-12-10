@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { modelsFor } from "./index";
-import { resolveModelRoster, type RosterRemote } from "./roster";
+import { getModel, modelsFor } from "./index";
+import { openRouterSlug } from "./openrouter-slugs";
+import { installRoster, resolveModelRoster, type RosterRemote } from "./roster";
 import type { ModelEntry } from "./types";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -90,8 +91,11 @@ test("a new image, video, and audio slug use the shared default controls", async
     default: "720p",
   });
   assert.deepEqual(video?.settings.duration, { type: "range", min: 4, max: 30, default: 5 });
-  assert.deepEqual(audio?.settings.format, { type: "enum", values: ["mp3"], default: "mp3" });
+  assert.deepEqual(audio?.settings.outputFormat, { type: "enum", values: ["mp3"], default: "mp3" });
   assert.equal(decision.models.some((model) => model.label === "Chat"), false);
+  installRoster(decision.models);
+  assert.equal(image && getModel(image.id).label, "New Image");
+  assert.equal(image && openRouterSlug(image.id), "new/image");
 });
 
 test("a roster younger than 24 hours does not fetch", async () => {

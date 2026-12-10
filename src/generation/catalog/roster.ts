@@ -111,7 +111,7 @@ function defaultEntry(item: RosterRemote & { surface: Surface }): ModelEntry {
     surface: "audio",
     label: item.name,
     roles: {},
-    settings: { format: { type: "enum", values: ["mp3"], default: "mp3" } },
+    settings: { outputFormat: { type: "enum", values: ["mp3"], default: "mp3" } },
     paths,
   };
 }

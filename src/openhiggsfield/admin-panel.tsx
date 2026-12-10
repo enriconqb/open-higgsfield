@@ -190,9 +190,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
             <div className="ohf-users-toolbar">
               <div>
                 <div className="ohf-keys-title">Model Management</div>
-                <p className="ohf-keys-copy">
-                  {roster ? `${roster.length} models on the shared roster.` : "Loading the roster…"}
-                </p>
+                <p className="ohf-keys-copy">Shared roster. Refresh replaces it for every user.</p>
               </div>
               <button
                 type="button"
@@ -211,6 +209,16 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
                 {refreshing ? "Refreshing…" : "Refresh roster"}
               </button>
             </div>
+          )}
+          {selfRole === "superadmin" && roster && (
+            <ul className="ohf-keys-copy">
+              {roster.map((model) => (
+                <li key={model.id}>
+                  {model.label} · {model.surface}
+                  {model.id.startsWith("or-") ? " · default" : " · tuned"}
+                </li>
+              ))}
+            </ul>
           )}
           <div className="ohf-users-toolbar">
             <button type="button" className="ohf-keys-save" onClick={openCreate}>
