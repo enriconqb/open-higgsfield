@@ -3332,6 +3332,12 @@
   justify-content: flex-end;
   margin-bottom: 12px;
 }
+.ohf-roster-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
 .ohf-users-create-panel {
   width: min(420px, calc(100vw - 32px));
 }

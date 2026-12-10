@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 
 import { getAuthState } from "@/auth/actions";
 import { hasStudioAdminAccess } from "@/auth/types";
+import type { UserRole } from "@/auth/types";
 import { unwrap } from "@/lib/action-result";
+import { refreshModelRoster } from "@/generation/roster-actions";
 import { adminListModels, adminSetModelMark, type ManagedModel } from "@/models/actions";
 import { MODEL_MARKS, MODEL_MARK_LABELS, type ModelMark } from "@/models/marks";
 
@@ -16,6 +18,8 @@ export function ModelAdminPanel({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [role, setRole] = useState<UserRole | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     ref.current?.showModal();
@@ -31,6 +35,7 @@ export function ModelAdminPanel({ onClose }: { onClose: () => void }) {
           onClose();
           return;
         }
+        setRole(state.user.role);
         const list = unwrap(await adminListModels());
         if (live) setModels(list);
       } catch (caught) {
@@ -52,6 +57,20 @@ export function ModelAdminPanel({ onClose }: { onClose: () => void }) {
       setError(caught instanceof Error ? caught.message : "Update failed");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function refreshRoster() {
+    setRefreshing(true);
+    setError(null);
+    try {
+      unwrap(await refreshModelRoster());
+      const list = unwrap(await adminListModels());
+      setModels(list);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Refresh failed");
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -83,9 +102,16 @@ export function ModelAdminPanel({ onClose }: { onClose: () => void }) {
               Mark a model so it sorts to the top of the picker. One status per model.
             </p>
           </div>
-          <button type="button" className="ohf-icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon size={13} />
-          </button>
+          <div className="ohf-roster-actions">
+            {role === "superadmin" && (
+              <button type="button" className="ohf-keys-save" disabled={refreshing} onClick={() => void refreshRoster()}>
+                {refreshing ? "Refreshing…" : "Refresh roster"}
+              </button>
+            )}
+            <button type="button" className="ohf-icon-btn" aria-label="Close" onClick={onClose}>
+              <CloseIcon size={13} />
+            </button>
+          </div>
         </div>
         <div className="ohf-manage-body ohf-scroll">
           <label className="ohf-field">
