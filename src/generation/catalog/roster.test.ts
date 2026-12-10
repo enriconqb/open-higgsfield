@@ -132,9 +132,24 @@ test("a roster 24 hours old fetches once and replaces the store", async () => {
   assert.equal(calls, 1);
   assert.deepEqual(
     decision.models.map((model) => model.label),
-    ["New Image"],
+    ["Seedance 2.5", "New Image"],
   );
   assert.equal(decision.next?.fetchedAt, 1 + DAY);
+});
+
+test("a catalog slug missing from OpenRouter stays on the roster", async () => {
+  const decision = await resolveModelRoster({
+    now: 1_000,
+    stored: null,
+    tuned: [tunedVideo, tunedImage],
+    slugOf,
+    force: false,
+    fetch: async () => [remote[1]!],
+  });
+  assert.deepEqual(
+    decision.models.map((model) => model.id),
+    ["seedance-2.5", "flux-2", "or-new-image"],
+  );
 });
 
 test("a failed fetch shows only tuned entries and does not replace the store", async () => {
@@ -167,7 +182,10 @@ test("refresh fetches even when the roster is young", async () => {
     },
   });
   assert.equal(calls, 1);
-  assert.equal(decision.models[0]?.label, "New Video");
+  assert.deepEqual(
+    decision.models.map((model) => model.label),
+    ["Seedance 2.5", "New Video"],
+  );
   assert.equal(decision.next?.fetchedAt, 50);
 });
 

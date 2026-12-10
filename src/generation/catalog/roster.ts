@@ -65,24 +65,16 @@ export async function resolveModelRoster(input: {
 }
 
 function merge(remote: readonly RosterRemote[], tuned: readonly ModelEntry[], slugOf: (id: string) => string | null): ModelEntry[] {
-  const bySlug = new Map<string, ModelEntry[]>();
+  const covered = new Set<string>();
   for (const entry of tuned) {
     const slug = slugOf(entry.id);
-    if (!slug) continue;
-    const list = bySlug.get(slug) ?? [];
-    list.push(entry);
-    bySlug.set(slug, list);
+    if (slug) covered.add(slug);
   }
-  const models: ModelEntry[] = [];
-  const seen = new Set<string>();
+  const models = [...tuned];
+  const seen = new Set(covered);
   for (const item of remote) {
     if (!item.surface || seen.has(item.slug)) continue;
     seen.add(item.slug);
-    const known = bySlug.get(item.slug);
-    if (known?.length) {
-      models.push(...known);
-      continue;
-    }
     models.push(defaultEntry({ ...item, surface: item.surface }));
   }
   return models;
