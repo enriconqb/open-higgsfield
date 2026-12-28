@@ -5,8 +5,8 @@ import { openRouterFetch } from "@/generation/openrouter-fetch";
 
 import { tunedOpenRouterModels } from "./catalog";
 import { openRouterSlug } from "./catalog/openrouter-slugs";
-import { installRoster, resolveModelRoster, type RosterRemote, type StoredRoster } from "./catalog/roster";
-import type { ModelEntry, Surface } from "./catalog/types";
+import { installRoster, resolveModelRoster, rosterFromPayload, type RosterRemote, type StoredRoster } from "./catalog/roster";
+import type { ModelEntry } from "./catalog/types";
 
 type RosterRow = RowDataPacket & { fetched_at_ms: number; models_json: string | RosterRemote[] };
 
@@ -65,30 +65,11 @@ async function writeStored(roster: StoredRoster): Promise<void> {
 
 async function fetchRemote(): Promise<RosterRemote[] | null> {
   try {
-    const response = await openRouterFetch("https://openrouter.ai/api/v1/models");
+    const response = await openRouterFetch("https://openrouter.ai/api/v1/models?output_modalities=image,video,audio,speech");
     if (!response.ok) return null;
-    const body = (await response.json()) as { data?: unknown };
-    if (!Array.isArray(body.data)) return null;
-    return body.data.flatMap(remoteOf);
+    return rosterFromPayload(await response.json());
   } catch (caught) {
     console.error("[model-roster] fetch failed", caught);
     return null;
   }
-}
-
-function remoteOf(value: unknown): RosterRemote[] {
-  if (!value || typeof value !== "object") return [];
-  const record = value as { id?: unknown; name?: unknown; architecture?: { output_modalities?: unknown } };
-  if (typeof record.id !== "string" || !record.id.includes("/")) return [];
-  const modalities = record.architecture?.output_modalities;
-  const surface = surfaceOf(Array.isArray(modalities) ? modalities : []);
-  return [{ slug: record.id, name: typeof record.name === "string" && record.name.trim() ? record.name : record.id, surface }];
-}
-
-function surfaceOf(modalities: unknown[]): Surface | null {
-  const names = modalities.filter((item): item is string => typeof item === "string");
-  if (names.includes("video")) return "video";
-  if (names.includes("image")) return "image";
-  if (names.includes("audio")) return "audio";
-  return null;
 }

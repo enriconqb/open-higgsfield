@@ -64,6 +64,12 @@ export async function resolveModelRoster(input: {
   };
 }
 
+/** The OpenRouter models response as roster rows, or null when it holds no model list. */
+export function rosterFromPayload(payload: unknown): RosterRemote[] | null {
+  const data = (payload as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? data.flatMap(remoteOf) : null;
+}
+
 function merge(remote: readonly RosterRemote[], tuned: readonly ModelEntry[], slugOf: (id: string) => string | null): ModelEntry[] {
   const covered = new Set<string>();
   for (const entry of tuned) {
@@ -110,4 +116,21 @@ function defaultEntry(item: RosterRemote & { surface: Surface }): ModelEntry {
 
 function defaultId(slug: string): string {
   return `or-${slug.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+}
+
+function remoteOf(value: unknown): RosterRemote[] {
+  if (!value || typeof value !== "object") return [];
+  const record = value as { id?: unknown; name?: unknown; architecture?: { output_modalities?: unknown } };
+  if (typeof record.id !== "string" || !record.id.includes("/")) return [];
+  const modalities = record.architecture?.output_modalities;
+  const surface = surfaceOf(Array.isArray(modalities) ? modalities : []);
+  return [{ slug: record.id, name: typeof record.name === "string" && record.name.trim() ? record.name : record.id, surface }];
+}
+
+function surfaceOf(modalities: unknown[]): Surface | null {
+  const names = modalities.filter((item): item is string => typeof item === "string");
+  if (names.includes("video")) return "video";
+  if (names.includes("image")) return "image";
+  if (names.includes("audio") || names.includes("speech")) return "audio";
+  return null;
 }

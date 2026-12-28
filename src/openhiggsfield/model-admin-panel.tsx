@@ -81,6 +81,7 @@ export function ModelAdminPanel({ onClose }: { onClose: () => void }) {
   const groups = [
     { surface: "image" as const, title: "Image" },
     { surface: "video" as const, title: "Video" },
+    { surface: "audio" as const, title: "Audio" },
   ];
 
   return (
