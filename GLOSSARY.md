@@ -19,3 +19,23 @@ _Avoid_: entri default, unspecified model, extra, fallback
 **Model roster**:
 The shared daily list of OpenRouter models the studio offers in the picker.
 _Avoid_: snapshot, catalog file, model cache
+
+**Google Flow**:
+Google's web app where a person generates images and videos with their Google account.
+_Avoid_: Flow API, Google Labs API, vSAN
+
+**Flow credits**:
+The credit balance on a Google account that **Google Flow** spends per generation.
+_Avoid_: Vicend credits, team credits, OpenRouter cost, API credits
+
+**Flow path**:
+A generate that spends **Flow credits** by operating that person's own **Google Flow** session.
+_Avoid_: Google API path, proxy, hidden browser
+
+**OpenRouter path**:
+A generate that uses the saved platform key, as the studio does today.
+_Avoid_: default generate, API generate
+
+**Connect Google Flow**:
+Linking a Vicend user's own Google account so the studio can operate that **Google Flow** session.
+_Avoid_: Login with Google, Google OAuth login
