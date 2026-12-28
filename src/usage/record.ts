@@ -107,7 +107,7 @@ export async function recordUsage(input: {
 
 export function usageStatusFromPlatform(status: string): UsageStatus | null {
   if (status === "completed") return "success";
-  if (status === "failed" || status === "canceled") return "failed";
+  if (["failed", "canceled", "cancelled", "nsfw"].includes(status)) return "failed";
   return null;
 }
 

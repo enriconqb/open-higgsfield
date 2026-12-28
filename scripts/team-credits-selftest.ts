@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   const { closePool, execute, queryOne, queryRows } = await import("@/db/client");
   const { holdCredits, settleHold } = await import("@/teams/credits");
   const { bindTeamHold, releaseTeamHold } = await import("@/teams/spend");
-  const { recordUsage, settleUsage } = await import("@/usage/record");
+  const { recordUsage, settleUsage, usageStatusFromPlatform } = await import("@/usage/record");
 
   const suffix = randomUUID().slice(0, 8);
   const user: ResultSetHeader = await execute(
@@ -143,6 +143,21 @@ async function main(): Promise<void> {
     await bindTeamHold({ teamId, requestId: "reserve:4" }, `${suffix}-4`);
     await releaseTeamHold(userId, { teamId, requestId: "reserve:4" });
     check("a hold already bound to a platform request is not freed early", await wallet(), [10, 1]);
+
+    await fund(10);
+    await recordUsage({
+      userId,
+      requestId: `${suffix}-own`,
+      modelId: "test",
+      kind: "video",
+      spec: "",
+      costUsd: null,
+      status: "pending",
+      teamId,
+    });
+    await settleUsage({ userId, requestId: `${suffix}-own`, status: "success", costUsd: 3 });
+    check("a job on a personal key never charges the team, even after the key is removed", await wallet(), [10, 0]);
+    check("a flagged result ends the job, so its hold is freed", usageStatusFromPlatform("nsfw"), "failed");
 
     await fund(10);
     await hold("reserve:5", 1);

@@ -51,16 +51,13 @@ export async function finishTeamSpend(input: {
 }): Promise<void> {
   const { teamId, userId, requestId, usd, ok } = input;
   if (!teamId) return;
-  /* A held job settles on its own team even if the user has since left it or
-     saved a personal key. Only a job without a hold depends on either. */
-  if (!(await hasHold(teamId, requestId))) {
-    if (!(await membership(teamId, userId))) return;
-    if (await getApiKeyRow(userId)) {
-      if (ok) await noteOwnKeyUsage(teamId, userId, requestId, usd);
-      return;
-    }
+  /* Every job on the team key has a hold, so the hold decides who pays. The
+     user's current key and membership may have changed since the submit. */
+  if (await hasHold(teamId, requestId)) {
+    await settleHold({ teamId, userId, requestId, usd, ok });
+  } else if (ok && (await membership(teamId, userId))) {
+    await noteOwnKeyUsage(teamId, userId, requestId, usd);
   }
-  await settleHold({ teamId, userId, requestId, usd, ok });
 }
 
 function roughUsd(plane: GenerationPlane): number {

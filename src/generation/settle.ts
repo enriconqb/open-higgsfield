@@ -130,19 +130,8 @@ async function settleJob(
         : Number(job.cost_usd);
   const stored = jobResultFromStatus(status);
 
-  await updateApiJob(job.request_id, {
-    status: status.status,
-    costUsd,
-    error,
-    result: stored,
-    ...(terminal ? { sealedCredentials: null } : {}),
-  });
-  if (!terminal) return "pending";
-
-  /* The row is finished: archive what the platform handed out, write it into
-     the owner's gallery, and settle the charge that was recorded at submit. */
-  const settledRow: ApiJobRow = { ...job, status: status.status, cost_usd: costUsd, error, result: stored };
-  await mirrorStudioJobToGallery(job.user_id, settledRow);
+  /* The charge comes before the row is closed: a closed row is never listed
+     again, so a failed charge could not be retried. Settling twice is safe. */
   const usage = usageStatusFromPlatform(status.status);
   if (usage) {
     await settleUsage({
@@ -152,16 +141,29 @@ async function settleJob(
       userId: job.user_id,
     });
   }
+  await updateApiJob(job.request_id, {
+    status: status.status,
+    costUsd,
+    error,
+    result: stored,
+    ...(terminal ? { sealedCredentials: null } : {}),
+  });
+  if (!terminal) return "pending";
+
+  /* The row is finished: archive what the platform handed out and write it into
+     the owner's gallery. */
+  const settledRow: ApiJobRow = { ...job, status: status.status, cost_usd: costUsd, error, result: stored };
+  await mirrorStudioJobToGallery(job.user_id, settledRow);
   return status.status === "completed" ? "settled" : "failed";
 }
 
 /** The job is over without a usable result: say so in the gallery and release
     the charge, so nothing is left pending forever. */
 async function failJob(job: ApiJobRow, message: string): Promise<void> {
+  await settleUsage({ requestId: job.request_id, status: "failed", userId: job.user_id });
   await updateApiJob(job.request_id, { status: "failed", error: message, sealedCredentials: null });
   const failed: ApiJobRow = { ...job, status: "failed", error: message };
   await mirrorStudioJobToGallery(job.user_id, failed);
-  await settleUsage({ requestId: job.request_id, status: "failed", userId: job.user_id });
 }
 
 function credentialsFromSealed(sealed: string | null): GenerationCredentials | null {
