@@ -62,12 +62,10 @@ export const useActive = create<ActiveState>()(
         }
         const remembered = state.modelBySurface?.[state.surface] || state.model;
         try {
-          getModel(remembered);
           state.setModel(remembered);
         } catch {
-          state.setModel(
-            state.surface === "image" ? "flux-2" : state.surface === "audio" ? "voxtral-mini" : "seedance-2.5",
-          );
+          /* A default entry is unknown until the model roster loads. The studio
+             keeps the choice and replaces it only if the loaded roster lacks it. */
         }
       },
     },

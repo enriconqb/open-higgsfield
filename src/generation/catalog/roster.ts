@@ -3,6 +3,17 @@ import type { ModelEntry, Surface } from "./types";
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/** OpenRouter output modalities the studio can generate, in the order a mixed model is read. */
+const SURFACE_OF_MODALITY: ReadonlyMap<string, Surface> = new Map([
+  ["video", "video"],
+  ["image", "image"],
+  ["audio", "audio"],
+  ["speech", "audio"],
+]);
+
+/** Without the filter OpenRouter lists only models that also output text. */
+export const ROSTER_URL = `https://openrouter.ai/api/v1/models?output_modalities=${[...SURFACE_OF_MODALITY.keys()].join(",")}`;
+
 export type RosterRemote = {
   slug: string;
   name: string;
@@ -128,9 +139,8 @@ function remoteOf(value: unknown): RosterRemote[] {
 }
 
 function surfaceOf(modalities: unknown[]): Surface | null {
-  const names = modalities.filter((item): item is string => typeof item === "string");
-  if (names.includes("video")) return "video";
-  if (names.includes("image")) return "image";
-  if (names.includes("audio") || names.includes("speech")) return "audio";
+  for (const [modality, surface] of SURFACE_OF_MODALITY) {
+    if (modalities.includes(modality)) return surface;
+  }
   return null;
 }

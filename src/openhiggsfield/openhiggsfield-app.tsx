@@ -514,7 +514,9 @@ function persistLocal(records: RunRecord[]) {
         window.sessionStorage.setItem("ohf.model-roster", JSON.stringify(models));
         setOpenRouterModels(models);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setOpenRouterModels(modelsFor("openrouter"));
+      });
     return () => {
       live = false;
     };
@@ -522,7 +524,8 @@ function persistLocal(records: RunRecord[]) {
 
   useEffect(() => {
     if (!storeReady || !kindReady) return;
-    const visible = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
+    const visible = keyKind === "higgsfield" ? modelsFor("higgsfield") : openRouterModels;
+    if (!visible) return;
     const remembered = modelBySurface[surface] || modelId;
     if (visible.some((entry) => entry.id === remembered)) {
       if (remembered !== modelId) setModel(remembered);
@@ -696,6 +699,10 @@ function persistLocal(records: RunRecord[]) {
       setError("Add your platform key to generate.");
       return;
     }
+    if (model.id !== useActive.getState().model) {
+      setError("Models are still loading. Try again in a moment.");
+      return;
+    }
     const surfaceNow = useActive.getState().surface;
     const { prompt: promptStore, media: mediaStore } = storesFor(surfaceNow);
     const mediaItems = mediaStore.getState().items;
@@ -814,7 +821,7 @@ function persistLocal(records: RunRecord[]) {
     };
 
     await Promise.all(slots.map(runOne));
-  }, [activeTeamId, keyConfigured, resume, user]);
+  }, [activeTeamId, keyConfigured, model.id, resume, user]);
 
   /* Reuse restores the whole plane the run was made from — model, its dials,
      the attached inputs, then the words. A reuse that dropped the ratio and

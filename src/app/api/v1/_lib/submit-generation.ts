@@ -33,9 +33,9 @@ export async function submitGeneration(
     if (existing) return { status: 200, payload: { ...jobResponse(request, existing), reused: true } };
   }
 
-  const plane = buildPlane(body);
   const { syncModelRoster } = await import("@/generation/roster-store");
   await syncModelRoster(false);
+  const plane = buildPlane(body);
   const kind = getModel(plane.model).surface;
   const queued = await submitPlane(context, plane);
   const immediate = queued.immediate;
