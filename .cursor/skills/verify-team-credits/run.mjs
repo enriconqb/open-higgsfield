@@ -42,6 +42,7 @@ const BROKEN = {
   "check-before-lock": "AtMostOneSettle",
   "no-floor": "BalanceCoversHolds",
   "no-refund": "NoStrandedHold",
+  "charge-without-hold": "OnlyHeldJobsPay",
 };
 
 function tlc(config) {

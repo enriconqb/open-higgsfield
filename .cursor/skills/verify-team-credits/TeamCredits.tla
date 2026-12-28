@@ -64,6 +64,12 @@ Hold(j) ==
             /\ UNCHANGED <<held, ledger, hold, slot>>
   /\ UNCHANGED <<remaining, wpc, seenDone, lock>>
 
+(* A submit on the user's own key: a usage row on the team, but no hold. *)
+SubmitOwnKey(j) ==
+  /\ pc[j] = "idle"
+  /\ pc' = [pc EXCEPT ![j] = "running"]
+  /\ UNCHANGED <<remaining, held, ledger, slot, hold, wpc, seenDone, lock>>
+
 (* submitPlane accepted; recordUsage runs bindTeamHold, one UPDATE. *)
 Bind(j) ==
   /\ pc[j] = "held"
@@ -77,21 +83,26 @@ Bind(j) ==
   /\ pc' = [pc EXCEPT ![j] = "running"]
   /\ UNCHANGED <<remaining, held, hold, wpc, seenDone, lock>>
 
-(* submitPlane threw; releaseTeamHold settles the reserve id as failed. *)
+(* submitPlane threw; releaseTeamHold settles the reserve id as failed.
+   The code with the shared slot had no such step. *)
 Refund(j) ==
-  /\ pc[j] = "held" /\ lock = "none"
+  /\ pc[j] = "held" /\ lock = "none" /\ Break # "shared-slot"
   /\ held' = IF Break = "no-refund" THEN held ELSE Max(0, held - HeldBy(hold[j]))
   /\ ledger' = IF Break = "no-refund" THEN ledger
                ELSE Append(ledger, [kind |-> "release", req |-> hold[j]])
   /\ pc' = [pc EXCEPT ![j] = "failed"]
   /\ UNCHANGED <<remaining, slot, hold, wpc, seenDone, lock>>
 
-(* settleHold reads the wallet owner before the transaction. The old code also
-   read the spend and release rows there. *)
+(* finishTeamSpend: a job without a hold never reaches settleHold. The code with
+   the shared slot sent it there. "check-before-lock" also reads the spend and
+   release rows here, as the old settleHold did. *)
+ChargesWithoutHold == Break \in {"shared-slot", "charge-without-hold"}
+
 SettleStart(j, c) ==
   /\ pc[j] = "running" /\ wpc[j][c] = "idle"
   /\ seenDone' = [seenDone EXCEPT ![j][c] = Closed(Plat(j))]
-  /\ wpc' = [wpc EXCEPT ![j][c] = "started"]
+  /\ wpc' = [wpc EXCEPT ![j][c] =
+       IF HeldBy(Plat(j)) > 0 \/ ChargesWithoutHold THEN "started" ELSE "done"]
   /\ UNCHANGED <<remaining, held, ledger, slot, pc, hold, lock>>
 
 SettleLock(j, c) ==
@@ -104,7 +115,8 @@ SettleLock(j, c) ==
 SettleApply(j, c, cost) ==
   /\ wpc[j][c] = "locked" /\ lock = <<j, c>>
   /\ LET done == IF Break = "check-before-lock" THEN seenDone[j][c] ELSE Closed(Plat(j))
-         mine == HeldBy(Plat(j))
+         (* The old settleHold freed its own cost when it found no hold. *)
+         mine == IF Break = "shared-slot" /\ HeldBy(Plat(j)) = 0 THEN HoldC ELSE HeldBy(Plat(j))
          heldAfter == Max(0, held - mine)
          floor == IF Break = "no-floor" THEN 0 ELSE Min(remaining, heldAfter)
      IN IF done \/ (mine = 0 /\ cost = 0)
@@ -119,7 +131,7 @@ SettleApply(j, c, cost) ==
 
 Next ==
   \E j \in Jobs :
-    \/ Hold(j) \/ Bind(j) \/ Refund(j)
+    \/ Hold(j) \/ SubmitOwnKey(j) \/ Bind(j) \/ Refund(j)
     \/ \E c \in Callers :
          SettleStart(j, c) \/ SettleLock(j, c) \/ \E cost \in Costs : SettleApply(j, c, cost)
 
@@ -136,7 +148,11 @@ HeldMatchesOpenHolds == held = HoldC * Cardinality(OpenHolds)
 AtMostOneSettle ==
   \A j \in Jobs : Cardinality(Rows({"spend", "release"}, Plat(j))) <= 1
 
-(* A job that ended leaves no hold behind. *)
+(* Only a request that held team balance is charged to the team. *)
+OnlyHeldJobsPay ==
+  \A j \in Jobs : Rows({"spend"}, Plat(j)) # {} => Rows({"hold"}, Plat(j)) # {}
+
+(* A job that was refunded or settled leaves no hold behind. *)
 NoStrandedHold ==
   \A j \in Jobs :
     (pc[j] = "failed" \/ \E c \in Callers : wpc[j][c] = "done") =>

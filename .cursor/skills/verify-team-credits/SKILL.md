@@ -7,7 +7,7 @@ description: Model-checks studio team-key credit hold, bind, and settle. Use whe
 
 A team-key generation must be charged at most once, and `held_usd` must equal the holds still open. Tests rarely overlap several submits from one user with a browser poll and the settlement worker. This skill model-checks that overlap, then runs the same promises on a real MySQL.
 
-Property: after every hold, bind, refund, and settle, `remaining_usd >= held_usd`, `held_usd` equals the open holds, each platform request is spent or released at most once, and a job that ended leaves no hold behind.
+Property: after every hold, bind, refund, and settle, `remaining_usd >= held_usd`, `held_usd` equals the open holds, each platform request is spent or released at most once, only a request with a hold is charged to the team, and a job that was refunded or settled leaves no hold behind.
 
 Harm: a team can be charged several times for one job, or its balance can stay locked by jobs that already ended.
 
@@ -22,7 +22,7 @@ Rerun both checks if the change edits any of these:
 - `src/generation/engine.ts`: `rememberUsage`, `statusesFor`
 - `src/generation/settle.ts`: `settleJob`
 
-Sync commit: `b175f4b5ca7677f0e0404f3f56189a6e1ec3dbde`. Move this hash forward only after you confirm `TeamCredits.tla` still describes those functions at the new commit.
+Sync commit: `da739cbc5a4135d044bb95350ab8637b0eea55c0`. Move this hash forward only after you confirm `TeamCredits.tla` still describes those functions at the new commit.
 
 ## Run
 
@@ -52,6 +52,7 @@ Bounds: three jobs on one wallet, hold 1, starting balance 3, two callers settli
 | `check-before-lock` | `settleHold` looked for a spend row before it locked the wallet | `AtMostOneSettle` |
 | `no-floor` | A job over its estimate spent balance held for other jobs | `BalanceCoversHolds` |
 | `no-refund` | A submit the platform refused kept its hold | `NoStrandedHold` |
+| `charge-without-hold` | A job on a personal key was charged to the team once that key was gone | `OnlyHeldJobsPay` |
 
 When a job costs more than its estimate and the free balance, the wallet pays up to the free balance. The rest is not charged. The ledger row still shows the full cost.
 
@@ -67,7 +68,8 @@ If a trace needs a step the code cannot take, fix the model. If the code can tak
 
 ## Out of scope
 
-- A crash, or a failed database write, between `holdCredits` and the `usage_events` insert. That hold stays open.
-- A job without a hold (API tokens) while the team switches its API owner between two settles.
+- Paths where no settle ever runs. Each one leaves the hold open, and no sweep frees it: a crash or failed write between `holdCredits` and the `usage_events` insert, a failed `createApiJob` with no browser poll, an immediate image or audio job whose settle failed, and a job still pending after `STUDIO_SETTLE_MAX_AGE_MS`.
+- Two settles after the wallet row was deleted. `FOR UPDATE` then locks nothing.
+- Connection pool limits.
 - Member allowance rows, `addGlobal`, `removeBalance`, `clearOwnerBalance`, and dollar rounding.
 - The estimate itself: `roughUsd` has no price quote and holds $0.01.

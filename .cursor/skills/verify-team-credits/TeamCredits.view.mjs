@@ -11,6 +11,7 @@ export const colors = { ok: "teal", broken: "orange" };
 
 const STEPS = {
   Hold: "holdCredits menahan saldo, atau menolak kalau kurang",
+  SubmitOwnKey: "generate memakai kunci pribadi, tanpa hold",
   Bind: "bindTeamHold memindah hold ke request id platform",
   Refund: "releaseTeamHold mengembalikan hold karena submit gagal",
   SettleStart: "browser atau worker mulai settleHold",
