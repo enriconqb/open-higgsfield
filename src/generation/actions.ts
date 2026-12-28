@@ -74,9 +74,19 @@ export async function submitGeneration(
     const { syncModelRoster } = await import("./roster-store");
     await syncModelRoster(false);
     const context = await sessionContext();
-    const { reserveTeamSpend } = await import("@/teams/spend");
-    await reserveTeamSpend(context.userId, plane);
-    const queued = await submitPlane(context, plane);
+    const { releaseTeamHold, reserveTeamSpend } = await import("@/teams/spend");
+    const teamHold = await reserveTeamSpend(context.userId, plane);
+    let queued: QueuedGeneration;
+    try {
+      queued = await submitPlane({ ...context, teamHold }, plane);
+    } catch (caught) {
+      if (teamHold) {
+        await releaseTeamHold(context.userId, teamHold).catch((failure) => {
+          console.error("[teams] hold release failed", failure instanceof Error ? failure.message : failure);
+        });
+      }
+      throw caught;
+    }
     await rememberStudioJob(context, plane, queued);
     return queued;
   });
