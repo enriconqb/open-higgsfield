@@ -216,18 +216,10 @@ async function keepExistingMedia(userId: number, record: RunRecord): Promise<Run
 export async function upsertGenerationResult(
   userId: number,
   record: RunRecord,
-  teamFromToken?: number | null,
+  teamId: number | null = null,
 ): Promise<void> {
   if (!isRunRecord(record)) return;
   const stored = { ...record, id: record.id.slice(0, 191) };
-  const { readSession } = await import("@/auth/session");
-  const session = await readSession();
-  const inWorkspace = session?.id === userId;
-  let teamId: number | null = teamFromToken ?? null;
-  if (teamId == null && inWorkspace && session) {
-    const { workspaceFor } = await import("@/teams/access");
-    teamId = (await workspaceFor(session)).teamId;
-  }
   const owner = await queryOne<RowDataPacket & { username: string }>(
     `SELECT username FROM users WHERE id = ?`,
     [userId],
@@ -240,7 +232,7 @@ export async function upsertGenerationResult(
          generation_results.payload,
          VALUES(payload)
        )`;
-  if (inWorkspace || teamFromToken != null) {
+  if (teamId != null) {
     await execute(
       `INSERT INTO generation_results (user_id, team_id, created_by, client_id, payload)
        VALUES (?, ?, ?, ?, ?)
@@ -320,8 +312,8 @@ async function mirrorJob(userId: number, job: ApiJobRow, mode: "api" | "studio")
       mode === "api"
         ? [apiRecord(job, images, videoUrl, videoSourceUrl, audioUrl, audioSourceUrl, surface)]
         : studioRecords(job, images, videoUrl, videoSourceUrl, audioUrl, audioSourceUrl, surface);
-    const teamFromToken = mode === "api" ? await teamIdForToken(job.token_id) : job.team_id == null ? null : Number(job.team_id);
-    for (const record of records) await upsertGenerationResult(userId, record, teamFromToken);
+    const teamId = mode === "api" ? await teamIdForToken(job.token_id) : job.team_id == null ? null : Number(job.team_id);
+    for (const record of records) await upsertGenerationResult(userId, record, teamId);
   } catch (caught) {
     console.error("[gallery] mirror failed", caught instanceof Error ? caught.message : caught);
   }
