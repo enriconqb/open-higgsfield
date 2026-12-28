@@ -1,247 +1,146 @@
 --------------------------- MODULE TeamCredits ---------------------------
 (* Studio team-key spend, as written in:
-     src/generation/actions.ts          submitGeneration
-     src/teams/spend.ts                 reserveTeamSpend, bindHoldToRequest, finishTeamSpend
-     src/teams/credits.ts               holdCredits, settleHold
-     src/usage/record.ts                recordUsage, settleUsage
-     src/generation/engine.ts           rememberUsage, statusesFor
-     src/generation/settle.ts           settleJob
+     src/generation/actions.ts   submitGeneration
+     src/teams/spend.ts          reserveTeamSpend, bindTeamHold, releaseTeamHold, finishTeamSpend
+     src/teams/credits.ts        holdCredits, settleHold
+     src/usage/record.ts         recordUsage, settleUsage
+     src/generation/settle.ts    settleJob
 
-   One indivisible step here is one transaction or one in-memory Map write
-   in that code. Dollars are integer cents. *)
+   One step here is one transaction, one autocommit statement, or the part of
+   a transaction before or after it takes the wallet row lock.
+   Dollars are whole units. *)
 
-EXTENDS Integers, FiniteSets, Sequences, TLC
+EXTENDS Integers, FiniteSets, Sequences
 
-(* ledger is a sequence so two identical spend rows stay distinct, matching
-   team_credit_ledger which has no unique key on (team_id, request_id, kind). *)
-
-CONSTANTS Jobs, HoldC, StartC
+CONSTANTS
+  Jobs,     \* concurrent submits, all on one wallet
+  HoldC,    \* reserveTeamSpend estimate
+  StartC,   \* remaining_usd at the start
+  Break     \* "none", or one guard removed to show that the check can fail
 
 VARIABLES
-  remaining,   \* team_owner_balances.remaining_usd
-  held,        \* team_owner_balances.held_usd
-  pending,     \* spend.ts holds Map: one slot, keyed by user
-  ledger,      \* team_credit_ledger rows: [kind, req, amt]
-  pc,          \* per-job program counter
-  plat,        \* platform request id after submit, else ""
-  settleUsd,   \* cost passed into settleHold
-  settleOk,    \* TRUE = spend, FALSE = release
-  wpc,         \* browser poll and settlement worker, each running settleHold
-  chkHeld,     \* settleHold: amount read from the hold row (0 = none)
-  chkDone,     \* settleHold: saw a spend or release row
-  walletLock   \* <<job, watcher>> holding FOR UPDATE, or "none"
+  remaining,  \* team_owner_balances.remaining_usd
+  held,       \* team_owner_balances.held_usd
+  ledger,     \* team_credit_ledger rows, no unique key: a sequence
+  slot,       \* only for Break = "shared-slot": the old per-user Map
+  pc,         \* submitGeneration, per job
+  hold,       \* the TeamHold carried by this submit
+  wpc,        \* settleHold, per job and caller
+  seenDone,   \* settleHold: saw a spend or release row
+  lock        \* <<job, caller>> holding FOR UPDATE on the wallet, or "none"
 
-vars == <<remaining, held, pc, plat, pending, ledger, settleUsd, settleOk,
-         wpc, chkHeld, chkDone, walletLock>>
+vars == <<remaining, held, ledger, slot, pc, hold, wpc, seenDone, lock>>
 
-Job == Jobs
-Watch == {"browser", "worker"}
-Kind == {"hold", "spend", "release"}
-NoJob == "none"
-ReserveId(j) == <<"reserve", j>>
-PlatId(j) == <<"plat", j>>
+Callers == {"browser", "worker"}
+Reserve(j) == <<"reserve", j>>
+Plat(j) == <<"plat", j>>
+Costs == {0, HoldC, HoldC + 1}   \* 0 stands for a failed job
+Max(a, b) == IF a > b THEN a ELSE b
+Min(a, b) == IF a < b THEN a ELSE b
 
-LedgerHas(kind, req) ==
-  \E i \in 1..Len(ledger): ledger[i].kind = kind /\ ledger[i].req = req
-
-HoldAmt(req) ==
-  LET idxs == {i \in 1..Len(ledger): ledger[i].kind = "hold" /\ ledger[i].req = req}
-  IN IF idxs = {} THEN 0
-     ELSE ledger[CHOOSE i \in idxs: TRUE].amt
-
-UnsettledHoldSum ==
-  LET RECURSIVE SumFrom(_)
-      SumFrom(i) ==
-        IF i > Len(ledger) THEN 0
-        ELSE LET row == ledger[i]
-                 open == row.kind = "hold"
-                         /\ ~LedgerHas("spend", row.req)
-                         /\ ~LedgerHas("release", row.req)
-             IN (IF open THEN row.amt ELSE 0) + SumFrom(i + 1)
-  IN SumFrom(1)
-
-SpendCount(req) ==
-  LET RECURSIVE C(_)
-      C(i) == IF i > Len(ledger) THEN 0
-              ELSE (IF ledger[i].kind = "spend" /\ ledger[i].req = req THEN 1 ELSE 0) + C(i + 1)
-  IN C(1)
-
-ReleaseCount(req) ==
-  LET RECURSIVE C(_)
-      C(i) == IF i > Len(ledger) THEN 0
-              ELSE (IF ledger[i].kind = "release" /\ ledger[i].req = req THEN 1 ELSE 0) + C(i + 1)
-  IN C(1)
+Rows(kinds, req) == {i \in 1..Len(ledger) : ledger[i].kind \in kinds /\ ledger[i].req = req}
+Closed(req) == Rows({"spend", "release"}, req) # {}
+HeldBy(req) == IF Rows({"hold"}, req) = {} THEN 0 ELSE HoldC
+OpenHolds == {i \in 1..Len(ledger) : ledger[i].kind = "hold" /\ ~Closed(ledger[i].req)}
 
 Init ==
-  /\ remaining = StartC
-  /\ held = 0
-  /\ pending = NoJob
-  /\ ledger = <<>>
-  /\ pc = [j \in Job |-> "idle"]
-  /\ plat = [j \in Job |-> ""]
-  /\ settleUsd = [j \in Job |-> 0]
-  /\ settleOk = [j \in Job |-> TRUE]
-  /\ wpc = [j \in Job |-> [w \in Watch |-> "idle"]]
-  /\ chkHeld = [j \in Job |-> [w \in Watch |-> 0]]
-  /\ chkDone = [j \in Job |-> [w \in Watch |-> FALSE]]
-  /\ walletLock = NoJob
+  /\ remaining = StartC /\ held = 0 /\ ledger = <<>> /\ slot = "none"
+  /\ pc = [j \in Jobs |-> "idle"]
+  /\ hold = [j \in Jobs |-> <<"none">>]
+  /\ wpc = [j \in Jobs |-> [c \in Callers |-> "idle"]]
+  /\ seenDone = [j \in Jobs |-> [c \in Callers |-> FALSE]]
+  /\ lock = "none"
 
-(* submitGeneration: reserveTeamSpend -> holdCredits, then Map.set *)
-ReserveHold(j) ==
-  /\ pc[j] = "idle"
-  /\ walletLock = NoJob
-  /\ ~LedgerHas("hold", ReserveId(j))
-  /\ remaining - held >= HoldC
-  /\ remaining' = remaining
-  /\ held' = held + HoldC
-  /\ ledger' = Append(ledger, [kind |-> "hold", req |-> ReserveId(j), amt |-> HoldC])
-  /\ pc' = [pc EXCEPT ![j] = "held"]
-  /\ UNCHANGED <<plat, pending, settleUsd, settleOk, wpc, chkHeld, chkDone, walletLock>>
+(* holdCredits: one transaction under the wallet lock. *)
+Hold(j) ==
+  /\ pc[j] = "idle" /\ lock = "none"
+  /\ IF remaining - held >= HoldC
+       THEN /\ held' = held + HoldC
+            /\ ledger' = Append(ledger, [kind |-> "hold", req |-> Reserve(j)])
+            /\ hold' = [hold EXCEPT ![j] = Reserve(j)]
+            /\ slot' = j
+            /\ pc' = [pc EXCEPT ![j] = "held"]
+       ELSE /\ pc' = [pc EXCEPT ![j] = "refused"]
+            /\ UNCHANGED <<held, ledger, hold, slot>>
+  /\ UNCHANGED <<remaining, wpc, seenDone, lock>>
 
-ReserveRefuse(j) ==
-  /\ pc[j] = "idle"
-  /\ walletLock = NoJob
-  /\ remaining - held < HoldC
-  /\ pc' = [pc EXCEPT ![j] = "refused"]
-  /\ UNCHANGED <<remaining, held, plat, pending, ledger, settleUsd, settleOk,
-                 wpc, chkHeld, chkDone, walletLock>>
-
-StashPending(j) ==
+(* submitPlane accepted; recordUsage runs bindTeamHold, one UPDATE. *)
+Bind(j) ==
   /\ pc[j] = "held"
-  /\ pending' = j
-  /\ pc' = [pc EXCEPT ![j] = "stashed"]
-  /\ UNCHANGED <<remaining, held, plat, ledger, settleUsd, settleOk,
-                 wpc, chkHeld, chkDone, walletLock>>
+  /\ LET mine == IF Break = "shared-slot"
+                   THEN IF slot = "none" THEN <<"none">> ELSE Reserve(slot)
+                   ELSE hold[j]
+     IN ledger' = [i \in 1..Len(ledger) |->
+          IF ledger[i].kind = "hold" /\ ledger[i].req = mine
+            THEN [ledger[i] EXCEPT !.req = Plat(j)] ELSE ledger[i]]
+  /\ slot' = "none"
+  /\ pc' = [pc EXCEPT ![j] = "running"]
+  /\ UNCHANGED <<remaining, held, hold, wpc, seenDone, lock>>
 
-(* submitPlane succeeds and rememberUsage calls recordUsage *)
-Submit(j) ==
-  /\ pc[j] = "stashed"
-  /\ plat' = [plat EXCEPT ![j] = PlatId(j)]
-  /\ pc' = [pc EXCEPT ![j] = "submitted"]
-  /\ UNCHANGED <<remaining, held, pending, ledger, settleUsd, settleOk,
-                 wpc, chkHeld, chkDone, walletLock>>
+(* submitPlane threw; releaseTeamHold settles the reserve id as failed. *)
+Refund(j) ==
+  /\ pc[j] = "held" /\ lock = "none"
+  /\ held' = IF Break = "no-refund" THEN held ELSE Max(0, held - HeldBy(hold[j]))
+  /\ ledger' = IF Break = "no-refund" THEN ledger
+               ELSE Append(ledger, [kind |-> "release", req |-> hold[j]])
+  /\ pc' = [pc EXCEPT ![j] = "failed"]
+  /\ UNCHANGED <<remaining, slot, hold, wpc, seenDone, lock>>
 
-(* bindHoldToRequest: Map.get, Map.delete, then UPDATE request_id *)
-BindTake(j) ==
-  /\ pc[j] = "submitted"
-  /\ pending = j
-  /\ pending' = NoJob
-  /\ pc' = [pc EXCEPT ![j] = "taken"]
-  /\ UNCHANGED <<remaining, held, plat, ledger, settleUsd, settleOk,
-                 wpc, chkHeld, chkDone, walletLock>>
+(* settleHold reads the wallet owner before the transaction. The old code also
+   read the spend and release rows there. *)
+SettleStart(j, c) ==
+  /\ pc[j] = "running" /\ wpc[j][c] = "idle"
+  /\ seenDone' = [seenDone EXCEPT ![j][c] = Closed(Plat(j))]
+  /\ wpc' = [wpc EXCEPT ![j][c] = "started"]
+  /\ UNCHANGED <<remaining, held, ledger, slot, pc, hold, lock>>
 
-BindMiss(j) ==
-  /\ pc[j] = "submitted"
-  /\ pending # j
-  /\ pc' = [pc EXCEPT ![j] = "unbound"]
-  /\ UNCHANGED <<remaining, held, plat, pending, ledger, settleUsd, settleOk,
-                 wpc, chkHeld, chkDone, walletLock>>
+SettleLock(j, c) ==
+  /\ wpc[j][c] = "started" /\ lock = "none"
+  /\ lock' = <<j, c>>
+  /\ wpc' = [wpc EXCEPT ![j][c] = "locked"]
+  /\ UNCHANGED <<remaining, held, ledger, slot, pc, hold, seenDone>>
 
-BindWrite(j) ==
-  /\ pc[j] = "taken"
-  /\ ledger' = [i \in 1..Len(ledger) |->
-        IF ledger[i].kind = "hold" /\ ledger[i].req = ReserveId(j)
-          THEN [ledger[i] EXCEPT !.req = PlatId(j)]
-          ELSE ledger[i]]
-  /\ pc' = [pc EXCEPT ![j] = "bound"]
-  /\ UNCHANGED <<remaining, held, plat, pending, settleUsd, settleOk,
-                 wpc, chkHeld, chkDone, walletLock>>
-
-(* Browser poll (engine statusesFor) and the settlement worker (settle.ts)
-   can both call settleUsage for the same request. settleHold reads the
-   ledger before it takes FOR UPDATE on the wallet. *)
-SettleBegin(j, w, ok, usd) ==
-  /\ pc[j] \in {"bound", "unbound", "settling", "done"}
-  /\ wpc[j][w] = "idle"
-  /\ settleOk' = [settleOk EXCEPT ![j] = ok]
-  /\ settleUsd' = [settleUsd EXCEPT ![j] = usd]
-  /\ wpc' = [wpc EXCEPT ![j][w] = "settling"]
-  /\ pc' = [pc EXCEPT ![j] = "settling"]
-  /\ UNCHANGED <<remaining, held, plat, pending, ledger, chkHeld, chkDone, walletLock>>
-
-SettleCheck(j, w) ==
-  /\ wpc[j][w] = "settling"
-  /\ chkHeld' = [chkHeld EXCEPT ![j][w] =
-        IF LedgerHas("hold", PlatId(j)) THEN HoldAmt(PlatId(j)) ELSE settleUsd[j]]
-  /\ chkDone' = [chkDone EXCEPT ![j][w] =
-        LedgerHas("spend", PlatId(j)) \/ LedgerHas("release", PlatId(j))]
-  /\ wpc' = [wpc EXCEPT ![j][w] = "checked"]
-  /\ UNCHANGED <<remaining, held, pc, plat, pending, ledger, settleUsd, settleOk, walletLock>>
-
-SettleSkip(j, w) ==
-  /\ wpc[j][w] = "checked"
-  /\ chkDone[j][w] \/ chkHeld[j][w] = 0
-  /\ wpc' = [wpc EXCEPT ![j][w] = "done"]
-  /\ pc' = [pc EXCEPT ![j] = "done"]
-  /\ UNCHANGED <<remaining, held, plat, pending, ledger, settleUsd, settleOk,
-                 chkHeld, chkDone, walletLock>>
-
-SettleLock(j, w) ==
-  /\ wpc[j][w] = "checked"
-  /\ ~chkDone[j][w]
-  /\ chkHeld[j][w] # 0
-  /\ walletLock = NoJob
-  /\ walletLock' = <<j, w>>
-  /\ wpc' = [wpc EXCEPT ![j][w] = "locked"]
-  /\ UNCHANGED <<remaining, held, pc, plat, pending, ledger, settleUsd, settleOk,
-                 chkHeld, chkDone>>
-
-SettleApply(j, w) ==
-  /\ wpc[j][w] = "locked"
-  /\ walletLock = <<j, w>>
-  /\ LET h == chkHeld[j][w]
-         charge == IF settleUsd[j] > 0 THEN settleUsd[j] ELSE h
-         after == IF remaining > charge THEN remaining - charge ELSE 0
-         heldAfter == IF held >= h THEN held - h ELSE 0
-     IN /\ remaining' = IF settleOk[j] THEN after ELSE remaining
-        /\ held' = heldAfter
-        /\ ledger' = Append(ledger,
-             [kind |-> IF settleOk[j] THEN "spend" ELSE "release",
-              req |-> PlatId(j),
-              amt |-> IF settleOk[j] THEN charge ELSE h])
-  /\ walletLock' = NoJob
-  /\ wpc' = [wpc EXCEPT ![j][w] = "done"]
-  /\ pc' = [pc EXCEPT ![j] = "done"]
-  /\ UNCHANGED <<plat, pending, settleUsd, settleOk, chkHeld, chkDone>>
-
-(* Finished jobs are a valid end, not a deadlock. *)
-Done ==
-  /\ \A j \in Job: pc[j] \in {"done", "refused"}
-  /\ \A j \in Job: \A w \in Watch: wpc[j][w] \in {"idle", "done"}
-  /\ walletLock = NoJob
-  /\ UNCHANGED vars
+(* The rest of the transaction. Callers may disagree on the outcome. *)
+SettleApply(j, c, cost) ==
+  /\ wpc[j][c] = "locked" /\ lock = <<j, c>>
+  /\ LET done == IF Break = "check-before-lock" THEN seenDone[j][c] ELSE Closed(Plat(j))
+         mine == HeldBy(Plat(j))
+         heldAfter == Max(0, held - mine)
+         floor == IF Break = "no-floor" THEN 0 ELSE Min(remaining, heldAfter)
+     IN IF done \/ (mine = 0 /\ cost = 0)
+          THEN UNCHANGED <<remaining, held, ledger>>
+          ELSE /\ held' = heldAfter
+               /\ remaining' = Max(remaining - cost, floor)
+               /\ ledger' = Append(ledger,
+                    [kind |-> IF cost > 0 THEN "spend" ELSE "release", req |-> Plat(j)])
+  /\ lock' = "none"
+  /\ wpc' = [wpc EXCEPT ![j][c] = "done"]
+  /\ UNCHANGED <<slot, pc, hold, seenDone>>
 
 Next ==
-  \/ \E j \in Job: ReserveHold(j) \/ ReserveRefuse(j) \/ StashPending(j)
-  \/ \E j \in Job: Submit(j) \/ BindTake(j) \/ BindMiss(j) \/ BindWrite(j)
-  \/ \E j \in Job: \E w \in Watch: SettleCheck(j, w) \/ SettleSkip(j, w)
-  \/ \E j \in Job: \E w \in Watch: SettleLock(j, w) \/ SettleApply(j, w)
-  \/ \E j \in Job: \E w \in Watch: SettleBegin(j, w, TRUE, HoldC)
-  \/ \E j \in Job: \E w \in Watch: SettleBegin(j, w, FALSE, HoldC)
-  \/ \E j \in Job: \E w \in Watch: SettleBegin(j, w, TRUE, HoldC + 1)
-  \/ Done
+  \E j \in Jobs :
+    \/ Hold(j) \/ Bind(j) \/ Refund(j)
+    \/ \E c \in Callers :
+         SettleStart(j, c) \/ SettleLock(j, c) \/ \E cost \in Costs : SettleApply(j, c, cost)
 
 Spec == Init /\ [][Next]_vars
 
-(* remaining_usd never sits below held_usd: a hold is refused unless
-   remaining - held covers the estimate. *)
-AvailableNonNegative == remaining >= held
+----------------------------------------------------------------------------
+(* The balance always covers what running jobs have held. *)
+BalanceCoversHolds == remaining >= held /\ held >= 0
 
-HeldNonNegative == held >= 0
+(* held_usd equals the holds that are neither spent nor released. *)
+HeldMatchesOpenHolds == held = HoldC * Cardinality(OpenHolds)
 
-RemainingNonNegative == remaining >= 0
-
-(* held_usd equals the holds that have not been spent or released. *)
-HeldMatchesOpenHolds == held = UnsettledHoldSum
-
-(* One platform request is charged or refunded at most once. *)
+(* One request is charged or refunded at most once. *)
 AtMostOneSettle ==
-  \A j \in Job: SpendCount(PlatId(j)) + ReleaseCount(PlatId(j)) <= 1
+  \A j \in Jobs : Cardinality(Rows({"spend", "release"}, Plat(j))) <= 1
 
-(* A finished successful job spent its own hold, not another job's. *)
-BoundHoldSettled ==
-  \A j \in Job:
-    pc[j] = "done" /\ settleOk[j] =>
-      LedgerHas("spend", PlatId(j)) \/ LedgerHas("release", PlatId(j))
+(* A job that ended leaves no hold behind. *)
+NoStrandedHold ==
+  \A j \in Jobs :
+    (pc[j] = "failed" \/ \E c \in Callers : wpc[j][c] = "done") =>
+      /\ Closed(Reserve(j)) \/ Rows({"hold"}, Reserve(j)) = {}
+      /\ Closed(Plat(j)) \/ Rows({"hold"}, Plat(j)) = {}
 
 =============================================================================
