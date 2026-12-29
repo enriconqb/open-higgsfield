@@ -6,13 +6,17 @@ import type { Page } from "playwright-core";
 
 import { installFlowModels } from "@/generation/catalog/flow";
 
-import type { FlowAccount, FlowConnection } from "./connect-types";
-import { openFlowHome, readFlowAccount } from "./flow-page";
+import type { FlowAccount, FlowBalance, FlowConnection } from "./connect-types";
+import { openFlowHome, readFlowAccount, readFlowBalance } from "./flow-page";
 
 const EDGE_BINARY = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
 const FLOW_URL = "https://flow.google.com/";
 /** Longer than any run. A stuck page must not hold the profile for good. */
 const BROWSER_LIMIT_MS = 20 * 60_000;
+/** Credits also change outside Vicend, so an older number is read again. */
+const CREDITS_FRESH_MS = 5 * 60_000;
+const REFRESH_LIMIT_MS = 20_000;
+const REFRESH_PAUSE_MS = 60_000;
 const PROFILE_ROOT = path.join(process.cwd(), ".flow-profiles");
 
 type Entry = {
@@ -21,13 +25,19 @@ type Entry = {
   loginPid: number | null;
   /** The person asked to disconnect. Runs still waiting must not start. */
   disconnecting: boolean;
+  /** Runs waiting or working. Each one reads the credits itself. */
+  runs: number;
+  /** Closes the browser of a credit refresh, so a run never waits for it. */
+  stopRefresh: (() => void) | null;
+  /** After a failed refresh, the time from which another may start. */
+  refreshAfter: number;
   /** One browser per profile, so everything that opens or closes one waits here. */
   chain: Promise<unknown>;
 };
 
 /* Kept on globalThis so a dev reload does not forget an open login window. */
-const store = globalThis as typeof globalThis & { flowProfiles?: Map<number, Promise<Entry>> };
-const entries = (store.flowProfiles ??= new Map());
+const store = globalThis as typeof globalThis & { flowEntries?: Map<number, Promise<Entry>> };
+const entries = (store.flowEntries ??= new Map());
 
 function userDir(userId: number): string {
   if (!Number.isInteger(userId) || userId <= 0) throw new Error("Invalid user id");
@@ -73,6 +83,9 @@ async function recover(userId: number): Promise<Entry> {
     connection: account ? connection("connected", null, account) : connection("not_connected"),
     loginPid: null,
     disconnecting: false,
+    runs: 0,
+    stopRefresh: null,
+    refreshAfter: 0,
     chain: Promise.resolve(),
   };
   const pid = Number(await readFile(pidFile(userId), "utf8").catch(() => ""));
@@ -80,10 +93,16 @@ async function recover(userId: number): Promise<Entry> {
   return entry;
 }
 
-/** Accounts saved before models were read have none, and need Check again. */
-function savedAccount(saved: string): FlowAccount {
-  const account = JSON.parse(saved) as FlowAccount;
-  return { ...account, models: account.models ?? [] };
+/** Accounts saved by older versions miss some fields. Without models they need Check again. */
+function savedAccount(saved: string): FlowAccount | null {
+  let account: FlowAccount;
+  try {
+    account = JSON.parse(saved) as FlowAccount;
+  } catch {
+    /* The server stopped while writing it. */
+    return null;
+  }
+  return { ...account, models: account.models ?? [], creditsAt: account.creditsAt ?? account.checkedAt };
 }
 
 function serial<T>(entry: Entry, work: () => Promise<T>): Promise<T> {
@@ -144,8 +163,7 @@ async function checkUnlocked(userId: number, entry: Entry): Promise<void> {
       installFlowModels(account.models);
       entry.connection = connection("connected", null, account);
     } else {
-      await rm(accountFile(userId), { force: true });
-      entry.connection = connection("not_connected", "Google is not signed in. Open the Edge window to sign in.");
+      await signedOut(userId, entry);
     }
   } catch (caught) {
     console.error("[flow] account read failed", caught instanceof Error ? caught.message : caught);
@@ -153,15 +171,35 @@ async function checkUnlocked(userId: number, entry: Entry): Promise<void> {
   }
 }
 
+async function signedOut(userId: number, entry: Entry): Promise<void> {
+  await rm(accountFile(userId), { force: true });
+  entry.connection = connection("not_connected", "Google is not signed in. Open the Edge window to sign in.");
+}
+
+async function saveBalance(userId: number, entry: Entry, balance: FlowBalance): Promise<void> {
+  const known = entry.connection.account;
+  if (!known) return;
+  const account = { ...known, ...balance };
+  entry.connection = { ...entry.connection, account };
+  await writeFile(accountFile(userId), JSON.stringify(account), "utf8");
+}
+
 /** Null when the profile holds no Google session. Call it only inside `serial`. */
-async function openSignedIn<T>(userId: number, work: (page: Page) => Promise<T>): Promise<T | null> {
+async function openSignedIn<T>(
+  userId: number,
+  work: (page: Page) => Promise<T>,
+  /** Gets a way to close the browser early, as soon as it is open. */
+  onOpen?: (stop: () => void) => void,
+): Promise<T | null> {
   const { chromium } = await import("playwright-core");
   const context = await chromium.launchPersistentContext(profileDir(userId), {
     channel: "msedge",
     headless: true,
     chromiumSandbox: true,
   });
-  const limit = setTimeout(() => void context.close().catch(() => undefined), BROWSER_LIMIT_MS);
+  const stop = () => void context.close().catch(() => undefined);
+  const limit = setTimeout(stop, BROWSER_LIMIT_MS);
+  onOpen?.(stop);
   try {
     const cookies = await context.cookies("https://accounts.google.com/");
     if (!cookies.some((cookie) => cookie.name === "SID")) return null;
@@ -232,10 +270,69 @@ export async function withFlowPage<T>(
   work: (page: Page, leaving: () => boolean) => Promise<T>,
 ): Promise<T | null> {
   const entry = await entryFor(userId);
+  entry.runs += 1;
+  entry.stopRefresh?.();
   return serial(entry, async () => {
     if (entry.disconnecting || entry.connection.phase !== "connected") return null;
     return openSignedIn(userId, (page) => work(page, () => entry.disconnecting));
+  }).finally(() => {
+    entry.runs -= 1;
   });
+}
+
+/** Reads the credits in a second tab of a run's browser. The run goes on whatever happens here. */
+export async function keepFlowBalance(userId: number, run: Page): Promise<void> {
+  try {
+    const page = await run.context().newPage();
+    await openFlowHome(page);
+    await saveBalance(userId, await entryFor(userId), await readFlowBalance(page));
+    await page.close();
+  } catch (caught) {
+    console.error("[flow] credits not read", caught instanceof Error ? caught.message : caught);
+  }
+}
+
+/** The known number may be wrong from here on: a run was sent, or failed and may be refunded. */
+export async function doubtFlowBalance(userId: number): Promise<void> {
+  const { account } = (await entryFor(userId)).connection;
+  if (account) account.creditsAt = new Date(0).toISOString();
+}
+
+/** Credits left, read again when the known number is old. Null when not connected. */
+export async function flowCredits(userId: number): Promise<number | null> {
+  const entry = await entryFor(userId);
+  const old = () => {
+    const { phase, account } = entry.connection;
+    if (!account || phase !== "connected" || entry.disconnecting) return false;
+    if (entry.runs > 0 || Date.now() < entry.refreshAfter) return false;
+    return !(Date.now() - Date.parse(account.creditsAt) < CREDITS_FRESH_MS);
+  };
+  if (old()) {
+    await serial(entry, async () => {
+      /* Another tab or a run may have read them while this waited. */
+      if (!old()) return;
+      let limit: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const balance = await openSignedIn(userId, readFlowBalance, (stop) => {
+          entry.stopRefresh = stop;
+          limit = setTimeout(stop, REFRESH_LIMIT_MS);
+          /* A run may have arrived while the browser started. */
+          if (entry.runs > 0) stop();
+        });
+        if (balance) await saveBalance(userId, entry, balance);
+        else await signedOut(userId, entry);
+      } catch (caught) {
+        if (entry.runs > 0) return;
+        entry.refreshAfter = Date.now() + REFRESH_PAUSE_MS;
+        console.error("[flow] credits not read", caught instanceof Error ? caught.message : caught);
+      } finally {
+        clearTimeout(limit);
+        entry.stopRefresh = null;
+      }
+    });
+  }
+  const { phase, account } = entry.connection;
+  return account && (phase === "connected" || phase === "checking") ? account.credits : null;
 }
 
 /** A file kept beside the profile. Disconnect deletes it. */

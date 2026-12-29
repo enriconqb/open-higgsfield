@@ -37,6 +37,7 @@ const cases = [
   ["none", "NeverDelivers"],
   ["no-queue", "OneBrowserPerProfile"],
   ["no-lock", "OneBrowserPerProfile"],
+  ["refresh-skips-queue", "OneBrowserPerProfile"],
   ["resend-after-crash", "AtMostOneClick"],
   ["ignore-disconnect", "NoClickAfterDisconnect"],
   ["no-cooldown", "NoClickWhileCooling"],

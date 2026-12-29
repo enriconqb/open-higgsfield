@@ -18,7 +18,7 @@ CONSTANTS Jobs, Break   \* Break = "none", or one guard removed
 VARIABLES
   up,        \* server process is running
   win,       \* login window is open; it outlives the server
-  holder,    \* job whose browser has the profile, or "none"
+  holder,    \* job, or "refresh", whose browser has the profile, or "none"
   linked,    \* the person has a connected account
   asked,     \* the person pressed Disconnect and it still waits in the queue
   cooling,   \* Google refuses runs as unusual activity
@@ -174,6 +174,19 @@ CoolingEnds ==
   /\ cooling /\ cooling' = FALSE /\ known' = FALSE
   /\ UNCHANGED <<world, holder, status, active, step, clicks, made, saved, gallery, bad>>
 
+(* flowCredits: reads the credits in its own browser, in the same queue. It ends
+   by itself, at its time limit, or because a run arrived. *)
+StartRefresh ==
+  /\ up /\ linked /\ ~win /\ ~asked /\ (Break = "refresh-skips-queue" \/ holder = None)
+  /\ \A j \in Jobs : step[j] # "waiting"
+  /\ bad' = IF holder # None THEN bad \cup {"two browsers"} ELSE bad
+  /\ holder' = "refresh"
+  /\ UNCHANGED <<world, cooling, known, status, active, step, clicks, made, saved, gallery>>
+
+EndRefresh ==
+  /\ holder = "refresh" /\ holder' = None
+  /\ UNCHANGED <<world, cooling, known, status, active, step, clicks, made, saved, gallery, bad>>
+
 Crash ==
   /\ up /\ up' = FALSE /\ holder' = None /\ active' = {} /\ asked' = FALSE
   /\ known' = (known /\ Break # "cooldown-in-memory")
@@ -189,11 +202,11 @@ Advance(j) ==
 
 Next ==
   \/ OpenLogin \/ CloseLogin \/ AskDisconnect \/ Disconnect
-  \/ PriceRises \/ CoolingEnds \/ Crash \/ Restart
+  \/ PriceRises \/ CoolingEnds \/ Crash \/ Restart \/ StartRefresh \/ EndRefresh
   \/ \E j \in Jobs : Submit(j) \/ Render(j) \/ Advance(j)
 
 Spec == Init /\ [][Next]_vars
-FairSpec == Spec /\ WF_vars(Restart) /\ \A j \in Jobs : SF_vars(Advance(j))
+FairSpec == Spec /\ WF_vars(Restart) /\ WF_vars(EndRefresh) /\ \A j \in Jobs : SF_vars(Advance(j))
 
 OneBrowserPerProfile == ~(win /\ holder # None) /\ "two browsers" \notin bad
 AtMostOneClick == \A j \in Jobs : clicks[j] <= 1

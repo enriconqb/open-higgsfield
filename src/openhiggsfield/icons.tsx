@@ -80,6 +80,16 @@ export function KeyIcon({ size = 15 }: IconProps) {
   );
 }
 
+/** A clapperboard with a spark, like the mark Google Flow puts beside its credits. */
+export function FlowCreditsIcon({ size = 15 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M13.5 6.6H2.5v5.2c0 .9.7 1.6 1.6 1.6h4.2M2.5 6.6V4.2c0-.9.7-1.6 1.6-1.6h7.8c.9 0 1.6.7 1.6 1.6v2.4M5.2 2.6l1.5 4M9.2 2.6l1.5 4" />
+      <path d="M12.3 9c.3 1.6 1 2.3 2.6 2.6-1.6.3-2.3 1-2.6 2.6-.3-1.6-1-2.3-2.6-2.6 1.6-.3 2.3-1 2.6-2.6Z" />
+    </svg>
+  );
+}
+
 export function LockIcon({ size = 15 }: IconProps) {
   return (
     <svg {...base(size)}>

@@ -390,6 +390,22 @@
   white-space: nowrap;
 }
 
+/* Below this the two pills no longer fit side by side. The tabs give way and
+   scroll, so credits and account stay on screen. */
+@media (max-width: 1200px) {
+  .ohf-topbar > .ohf-bar:not(.ohf-topbar-actions) {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .ohf-topbar-actions {
+    flex: none;
+  }
+  .ohf-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
+
 /* ---------- scope tabs ---------- */
 
 .ohf-tabs {
@@ -510,6 +526,17 @@
 }
 .ohf-key-balance {
   color: #38bdf8;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.ohf-key--flow {
+  text-decoration: none;
+}
+.ohf-key.ohf-key--flow svg {
+  color: var(--accent);
+}
+.ohf-key-credits {
+  color: var(--tx);
   font-variant-numeric: tabular-nums;
   font-weight: 650;
 }

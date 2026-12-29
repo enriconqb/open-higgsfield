@@ -264,6 +264,22 @@ export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: stri
   const setFlow = useActive((state) => state.setFlow);
   /* Null until the Google Flow account is read, empty when it is not usable. */
   const [flowModels, setFlowModels] = useState<readonly ModelEntry[] | null>(null);
+  const [flowCredits, setFlowCredits] = useState<number | null>(null);
+  const refreshFlowCredits = useCallback(() => {
+    void fetch(apiUrl("/api/studio/flow-credits"))
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
+      .then(({ credits }: { credits: number | null }) => setFlowCredits(credits))
+      /* The last known number stays. */
+      .catch(() => undefined);
+  }, []);
+  /* Credits also change in Google Flow itself, so look again when the person comes back. */
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === "visible") refreshFlowCredits();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, [refreshFlowCredits]);
   const [openRouterModels, setOpenRouterModels] = useState<readonly ModelEntry[] | null>(null);
   const model = findKnownModel(modelId, surface, openRouterModels);
   const setSettings = useSettings((state) => state.set);
@@ -508,7 +524,12 @@ function persistLocal(records: RunRecord[]) {
         if (state.user) {
           const flowRead = readMyFlowConnection()
             .then(unwrap)
-            .then(({ phase, account }) => (phase === "connected" || phase === "checking" ? (account?.models ?? []) : []))
+            .then(({ phase, account }) => {
+              if (!account || (phase !== "connected" && phase !== "checking")) return [];
+              setFlowCredits(account.credits);
+              refreshFlowCredits();
+              return account.models;
+            })
             .catch((): ModelEntry[] => [])
             .then((models) => {
               installFlowModels(models);
@@ -605,6 +626,7 @@ function persistLocal(records: RunRecord[]) {
           persistLocal(next);
           return next;
         });
+        if (isFlowModel(draft.modelId)) refreshFlowCredits();
         markFresh(records.filter((record) => record.status === "completed").map((record) => record.id));
         void getAuthState().then(unwrap).then((state) => setTeamBalance(state.teamBalance)).catch(() => undefined);
         if (records.some((record) => record.status === "failed")) {
@@ -640,7 +662,7 @@ function persistLocal(records: RunRecord[]) {
         setError((prev) => prev ?? message);
       }
     },
-    [markFresh],
+    [markFresh, refreshFlowCredits],
   );
 
   /* After the log hydrates, pick up any request that was still on the platform
@@ -1153,6 +1175,7 @@ function persistLocal(records: RunRecord[]) {
             busy={busy}
             keyConfigured={keyConfigured}
             teamBalance={teamBalance}
+            flowCredits={flowCredits}
             onKeys={openKeys}
             user={user}
             creditAlerts={creditAlerts}
@@ -1175,6 +1198,7 @@ function persistLocal(records: RunRecord[]) {
               void logoutAccount().then(unwrap).then(() => {
                 setUser(null);
                 setFlowModels([]);
+                setFlowCredits(null);
                 setKeyConfigured(false);
                 setKeyKind(null);
                 setKeysOpen(false);

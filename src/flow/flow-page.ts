@@ -3,7 +3,7 @@ import type { Locator, Page, Request, Response } from "playwright-core";
 import { flowCreditKey, flowModelId } from "@/generation/catalog/flow";
 import type { ModelEntry, SettingField } from "@/generation/catalog/types";
 
-import type { FlowAccount } from "./connect-types";
+import type { FlowAccount, FlowBalance } from "./connect-types";
 
 /* Every Flow selector lives in this file. Flow has no API, so a redesign breaks
    these first. `hl=en` fixes the interface language that the names rely on. */
@@ -31,6 +31,16 @@ export async function openFlowHome(page: Page): Promise<void> {
 
 /** Reads credits, then every model with its settings and prices. Never presses Generate. */
 export async function readFlowAccount(page: Page): Promise<FlowAccount> {
+  const balance = await readFlowBalance(page);
+  return {
+    ...balance,
+    models: (await openLatestProject(page)) ? await readModels(page) : [],
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+/** Reads the credits from the account panel of the Flow home page. */
+export async function readFlowBalance(page: Page): Promise<FlowBalance> {
   await page.locator(".header-user-button").first().click();
   const panel = page.getByRole("dialog", { name: "Account settings" });
   const credits = creditCount(await panel.getByRole("link", { name: /Google Flow credits$/ }).innerText());
@@ -40,8 +50,7 @@ export async function readFlowAccount(page: Page): Promise<FlowAccount> {
     credits,
     plan: /^\s*(FREE|PLUS|PRO|ULTRA)\s*$/m.exec(text)?.[1] ?? null,
     resets: /Resets ([^\n]+)/.exec(text)?.[1]?.trim() ?? null,
-    models: (await openLatestProject(page)) ? await readModels(page) : [],
-    checkedAt: new Date().toISOString(),
+    creditsAt: new Date().toISOString(),
   };
 }
 
@@ -301,6 +310,8 @@ export type FlowOrder = {
   prompt: string;
   maxCredits: number;
   beforeSubmit: () => Promise<void>;
+  /** Flow took the request, and with it the credits, and its settings are back as they were. */
+  onAccepted: () => void;
 };
 
 export type FlowDelivery = {
@@ -336,8 +347,10 @@ export async function generateInFlow(page: Page, order: FlowOrder): Promise<Flow
     await page.keyboard.press("Escape");
     const results = await submit(page, order);
     /* Rendering takes longer than this, so it costs no time. */
-    restoring = restore();
-    const { urls, refusal } = await results();
+    const settingsBack = restore();
+    restoring = settingsBack;
+    /* A second tab opened before the settings are back would save the old ones over them. */
+    const { urls, refusal } = await results(() => void settingsBack.then(order.onAccepted));
     const saved = await Promise.allSettled(urls.map((url) => download(page, url, order.model.surface === "video")));
     const files = saved.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
     if (files.length === 0) throw (saved[0] as PromiseRejectedResult).reason;
@@ -373,16 +386,21 @@ async function applySettings(page: Page, { model, settings }: FlowOrder): Promis
 async function submit(
   page: Page,
   order: FlowOrder,
-): Promise<() => Promise<{ urls: string[]; refusal: string | null }>> {
+): Promise<(accepted: () => void) => Promise<{ urls: string[]; refusal: string | null }>> {
   const generate = button(page, "Start generation");
   await generate.and(page.locator(":enabled")).waitFor();
   await order.beforeSubmit();
   const press = followPress(page, order.prompt);
   await generate.click();
   const deadline = Date.now() + RESULT_TIMEOUT_MS[order.model.surface === "video" ? "video" : "image"];
-  return async () => {
+  return async (accepted) => {
+    let told = false;
     for (;;) {
       const media = press.media();
+      if (media.length && !told) {
+        told = true;
+        accepted();
+      }
       const urls = media.flatMap((one) => (one.url ? [one.url] : []));
       const refusal = press.refusal() ?? media.find((one) => one.refusal)?.refusal ?? null;
       const settled = media.length > 0 && media.every((one) => one.url || one.refusal);

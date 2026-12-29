@@ -88,11 +88,13 @@ Pakai tabel `api_jobs`. Satu job Flow aktif per user. Setelah penolakan "unusual
 
 Tambah sumber **Google Flow** di picker, sesuai spec. `pnpm verify:studio` harus lolos tanpa menekan Generate.
 
+Sisa kredit tampil di bilah atas, di antara kunci atau saldo tim dan nama akun. Angkanya dibaca setelah Flow menerima generate, dan lagi saat studio dibuka jika umurnya lebih dari 5 menit. Tab kedua untuk membacanya baru dibuka setelah setelan Flow dikembalikan. Jika lebih awal, setelan user tertimpa.
+
 Server produksi tetap menunggu spike di `issues/02-login-spike-server.md`.
 
 ## Verifikasi
 
-**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 91.496 keadaan berbeda. Jaminan bahwa setiap job berakhir lolos untuk 2 job dan 5.600 keadaan.
+**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 120.516 keadaan berbeda. Jaminan bahwa setiap job berakhir lolos untuk 2 job dan 7.380 keadaan.
 
 | Janji | Penjaga yang jika dihapus membuat pemeriksaan gagal |
 | --- | --- |

@@ -13,7 +13,7 @@ import { sniffImageMime, uploadIdFrom } from "@/generation/local-upload";
 import type { GenerationStatus, QueuedGeneration, StatusResult } from "@/generation/platform";
 import { ActionError } from "@/lib/action-result";
 
-import { flowUserFile, readFlowConnection, withFlowPage } from "./connection";
+import { doubtFlowBalance, flowUserFile, keepFlowBalance, readFlowConnection, withFlowPage } from "./connection";
 import { FlowNotSubmittedError, FlowRefusedError, generateInFlow, type FlowOrder } from "./flow-page";
 
 const REQUEST_PREFIX = "flow-";
@@ -120,11 +120,12 @@ function statusOf(job: ApiJobRow): GenerationStatus {
   };
 }
 
-async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, "beforeSubmit">): Promise<void> {
+async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, "beforeSubmit" | "onAccepted">): Promise<void> {
   let submitted = false;
   try {
     const delivery = await withFlowPage(userId, async (page, leaving) => {
       if (await isCooling(userId)) throw new FlowNotSubmittedError(COOLING);
+      let balance: Promise<void> | null = null;
       try {
         return await generateInFlow(page, {
           ...order,
@@ -134,11 +135,19 @@ async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, 
             await updateApiJob(requestId, { status: "submitting" });
             if (leaving()) throw new FlowNotSubmittedError(LEFT);
             submitted = true;
+            await doubtFlowBalance(userId);
+          },
+          /* While Flow renders, so it costs no time. */
+          onAccepted: () => {
+            balance = keepFlowBalance(userId, page);
           },
         });
       } catch (caught) {
         await keepEvidence(userId, page);
         throw caught;
+      } finally {
+        /* The files are here. A slow credit read must not hold them. */
+        await Promise.race([balance, new Promise((resolve) => setTimeout(resolve, 5_000))]);
       }
     });
     if (!delivery) throw new FlowNotSubmittedError(LEFT);
@@ -152,6 +161,7 @@ async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, 
     console.error("[flow] run failed", { requestId, submitted, message: caught instanceof Error ? caught.message : caught });
     if (caught instanceof FlowRefusedError && caught.message.includes(UNUSUAL)) await startCooling(userId);
     const job = await findApiJob(requestId);
+    if (submitted) await doubtFlowBalance(userId);
     if (job) await fail(job, failureText(caught, submitted));
   }
 }
