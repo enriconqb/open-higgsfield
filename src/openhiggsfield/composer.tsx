@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
+import { withBasePath } from "@/base-path";
 import { openRouterCapabilities, openRouterQuote } from "@/generation/actions";
 import { overlayModel, snapSettings } from "@/generation/capabilities";
 import type { OpenRouterCaps } from "@/generation/capabilities";
-import { parseSettings } from "@/generation/catalog";
+import { flowCreditsFor, isFlowModel, parseSettings } from "@/generation/catalog";
 import { estimateUsd, formatUsd } from "@/generation/estimate";
 import type { OpenRouterQuote } from "@/generation/estimate";
 import type { ModelEntry, Surface } from "@/generation/catalog";
@@ -80,6 +81,7 @@ export function Composer({
   surface,
   model,
   keyKind,
+  flowModels,
   generating,
   error,
   focusNonce,
@@ -98,6 +100,7 @@ export function Composer({
   surface: Surface;
   model: ModelEntry;
   keyKind: KeyProvider | null;
+  flowModels: readonly ModelEntry[] | null;
   generating: boolean;
   error: string | null;
   focusNonce: number;
@@ -124,9 +127,11 @@ export function Composer({
   const setBatch = useActive((state) => state.setBatch);
   const prompt = storesFor(surface).prompt();
   const settings = useSettings();
+  const flow = isFlowModel(model.id);
+  const openRouter = keyKind === "openrouter" && !flow;
   const [caps, setCaps] = useState<OpenRouterCaps | null>(null);
   useEffect(() => {
-    if (keyKind !== "openrouter") {
+    if (!openRouter) {
       setCaps(null);
       return;
     }
@@ -142,12 +147,12 @@ export function Composer({
     return () => {
       live = false;
     };
-  }, [keyKind, model.id]);
-  const tuned = keyKind === "openrouter" ? overlayModel(model, caps) : model;
+  }, [openRouter, model.id]);
+  const tuned = openRouter ? overlayModel(model, caps) : model;
   const rawSettings = settings.byModel[model.id] ?? {};
   const snapped = snapSettings(tuned, rawSettings);
   useEffect(() => {
-    if (keyKind !== "openrouter" || !caps) return;
+    if (!openRouter || !caps) return;
     const next = snapSettings(overlayModel(model, caps), settings.byModel[model.id] ?? {});
     const current = settings.byModel[model.id] ?? {};
     const patch: Record<string, unknown> = {};
@@ -155,7 +160,7 @@ export function Composer({
       if (next[key] !== current[key]) patch[key] = next[key];
     }
     if (Object.keys(patch).length > 0) settings.set(model.id, patch);
-  }, [caps, keyKind, model, settings]);
+  }, [caps, openRouter, model, settings]);
   const values = parseSettings(tuned, snapped);
   const tray = useMediaTray(model, onError);
 
@@ -237,7 +242,7 @@ export function Composer({
   const batchValue = native ? Number(values[native.key]) || counts[0]! : batch;
   const [quote, setQuote] = useState<OpenRouterQuote | null>(null);
   useEffect(() => {
-    if (keyKind !== "openrouter") {
+    if (!openRouter) {
       setQuote(null);
       return;
     }
@@ -253,7 +258,7 @@ export function Composer({
     return () => {
       live = false;
     };
-  }, [keyKind, model.id]);
+  }, [openRouter, model.id]);
   const videoUrls = tray.items.filter((item) => item.role === "video").map((item) => item.url);
   const [clipLengths, setClipLengths] = useState<Record<string, number>>({});
   useEffect(() => {
@@ -284,7 +289,7 @@ export function Composer({
     },
     { images: 0, videos: 0, audios: 0 },
   );
-  const estimate = quote
+  const estimate = openRouter && quote
     ? estimateUsd(quote, {
         resolution: typeof values.resolution === "string" ? values.resolution : undefined,
         aspectRatio: typeof values.aspectRatio === "string" ? values.aspectRatio : undefined,
@@ -298,6 +303,19 @@ export function Composer({
         characters: prompt.text.length,
       })
     : null;
+  /* A model with its own count already has it in the price. The rest are
+     submitted once per result, so a press costs the studio batch. */
+  const flowWanted = useActive((state) => state.flow);
+  const flowMissing =
+    flowWanted && surface !== "audio" && !flow && flowModels && !flowModels.some((entry) => entry.surface === surface);
+  const perSubmit = flow ? flowCreditsFor(model, values) : null;
+  const credits = perSubmit === null ? null : perSubmit * (native ? 1 : batch);
+  const price =
+    credits !== null
+      ? ` ${credits.toLocaleString("en-US")} ${credits === 1 ? "credit" : "credits"}`
+      : estimate !== null
+        ? ` ${formatUsd(estimate)}`
+        : "";
   const settingKeys = Object.keys(tuned.settings).filter((key) => key !== native?.key);
 
   function setBatchValue(next: number) {
@@ -480,6 +498,7 @@ export function Composer({
             selectedId={model.id}
             surface={surface}
             keyKind={keyKind}
+            flowModels={flowModels}
             onPick={(next) => {
               setModel(next.id);
               setOverlay(null);
@@ -522,6 +541,17 @@ export function Composer({
               }}
             >
             <MediaStrip model={model} />
+            {flowMissing && (
+              <p className="ohf-composer-note" role="status">
+                Google Flow is not ready, so this uses {model.label}.{" "}
+                <a href={withBasePath("/flow/connect")}>Open Google Flow</a>
+              </p>
+            )}
+            {flow && tray.items.length > 0 && (
+              <p className="ohf-composer-note" role="status">
+                Google Flow gets only the prompt here. Attached files are not sent.
+              </p>
+            )}
 
             {/* The attachment sits beside the words it belongs to, on the same
                 left rail the control row starts from. */}
@@ -622,6 +652,7 @@ export function Composer({
                     <span className="ohf-model-swatch" style={{ background: swatchFor(surface, model.id) }} />
                   )}
                   <span className="ohf-ctl-name">{model.label}</span>
+                  {flow && <span className="ohf-model-mark ohf-model-mark--flow">Google Flow</span>}
                   <span className="ohf-caret">
                     <CaretDownIcon />
                   </span>
@@ -658,7 +689,7 @@ export function Composer({
                     <ArrowUpIcon size={15} />
                   </span>
                   <span className="ohf-generate-label">
-                    Generate{estimate !== null ? ` ${formatUsd(estimate)}` : ""}
+                    Generate{price}
                   </span>
                   {shortcut && <kbd className="ohf-kbd">{shortcut}</kbd>}
                 </button>

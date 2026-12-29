@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import { getModel } from "../catalog";
+import { getModel, isFlowModel } from "../catalog";
 import type { Surface } from "../catalog/types";
 import { browserStorage } from "./browser-storage";
 
@@ -14,8 +14,12 @@ type ActiveState = {
   surface: Surface;
   model: string;
   modelBySurface: Record<Surface, string>;
+  /** The person wants Google Flow models. Audio has none, so it ignores this. */
+  flow: boolean;
+  flowBySurface: Partial<Record<Surface, string>>;
   batch: number;
   setModel: (id: string) => void;
+  setFlow: (on: boolean) => void;
   setBatch: (count: number) => void;
 };
 
@@ -25,21 +29,28 @@ export const useActive = create<ActiveState>()(
       surface: "video",
       model: "seedance-2.5",
       modelBySurface: { image: "flux-2", video: "seedance-2.5", audio: "voxtral-mini" },
+      flow: false,
+      flowBySurface: {},
       batch: 1,
       setModel: (id) => {
         const model = getModel(id);
         set((state) => {
-          const modelBySurface = { ...state.modelBySurface, [model.surface]: model.id };
+          const side = isFlowModel(model.id) ? "flowBySurface" : "modelBySurface";
           if (
             state.model === model.id &&
             state.surface === model.surface &&
-            state.modelBySurface[model.surface] === model.id
+            state[side][model.surface] === model.id
           ) {
             return state;
           }
-          return { model: model.id, surface: model.surface, modelBySurface };
+          return {
+            model: model.id,
+            surface: model.surface,
+            [side]: { ...state[side], [model.surface]: model.id },
+          };
         });
       },
+      setFlow: (on) => set({ flow: on }),
       setBatch: (count) =>
         set((state) => {
           const batch = Math.min(MAX_BATCH, Math.max(1, Math.round(count)));
@@ -53,6 +64,8 @@ export const useActive = create<ActiveState>()(
         surface: state.surface,
         model: state.model,
         modelBySurface: state.modelBySurface,
+        flow: state.flow,
+        flowBySurface: state.flowBySurface,
         batch: state.batch,
       }),
       onRehydrateStorage: () => (state) => {
@@ -60,6 +73,8 @@ export const useActive = create<ActiveState>()(
         if (!state.modelBySurface?.audio) {
           state.modelBySurface = { ...state.modelBySurface, audio: "voxtral-mini" };
         }
+        /* Flow models load after the account is read, so the studio settles this one. */
+        if (isFlowModel(state.model)) return;
         const remembered = state.modelBySurface?.[state.surface] || state.model;
         try {
           state.setModel(remembered);

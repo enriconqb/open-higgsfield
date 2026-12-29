@@ -1,4 +1,4 @@
-Status: tahap 0, 1, dan 2 selesai. Tahap 3 untuk gambar sudah ditulis dan menunggu user menekan Generate. Video belum dibuat.
+Status: tahap 0 sampai 3 dan 5 selesai. Tahap 4 sudah ditulis, tetapi mematikan server di tengah job belum diuji.
 
 # Rencana: Vicend memakai akun Google Flow user lewat Playwright
 
@@ -72,9 +72,16 @@ Hasil 2026-12-29, headless, sekitar 7 detik per pembacaan:
 Jalankan dengan jendela terlihat dulu, lalu ulangi headless. Setiap generate memakai kredit user, jadi user menekan tombolnya sendiri.
 **Lulus:** hasil masuk galeri Vicend. Jika headless ditolak, pakai jendela terlihat dan catat hasilnya. Tidak ada penyamaran.
 
+Hasil 2026-12-29, headless, lewat studio di `localhost:3000`:
+
+- Gambar Nano Banana 3, 2K: 33 dan 45 detik sampai masuk galeri, 0 kredit. Dua gambar Nano Banana 2 Lite dalam satu tekan: 21 detik.
+- Video Omni 1.2 Flash, 360p, 3 detik: 45 dan 37 detik, masing-masing 3 kredit.
+- Tombol Download milik Flow macet di browser ini, jadi berkas diambil dari alamatnya: `=s0` untuk gambar asli, `=m15` untuk video asli. `=m18` adalah salinan yang lebih kecil.
+- Balasan Flow untuk permintaan generate menyebut ID media yang akan dibuat. Vicend hanya mengambil ID itu, jadi berkas lama atau milik proses lain tidak bisa tertukar.
+
 ### 4. Antrean dan kegagalan
 
-Pakai tabel `api_jobs`. Satu job Flow aktif per user. Setelah penolakan "unusual activity", antrean berhenti sampai user melanjutkan. Tidak ada kirim ulang otomatis.
+Pakai tabel `api_jobs`. Satu job Flow aktif per user. Setelah penolakan "unusual activity", Vicend menunggu 30 menit, juga setelah server mulai ulang. Tidak ada kirim ulang otomatis.
 **Lulus:** aturan di model formal juga lolos terhadap kode sungguhan, termasuk saat server dimatikan di tengah job.
 
 ### 5. Picker dan composer
@@ -85,17 +92,21 @@ Server produksi tetap menunggu spike di `issues/02-login-spike-server.md`.
 
 ## Verifikasi
 
-**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 5.928 keadaan berbeda.
+**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 91.496 keadaan berbeda. Jaminan bahwa setiap job berakhir lolos untuk 2 job dan 5.600 keadaan.
 
 | Janji | Penjaga yang jika dihapus membuat pemeriksaan gagal |
 | --- | --- |
-| Profil tidak pernah dibuka dua browser | PID browser disimpan di disk |
-| Generate ditekan paling banyak sekali per job | Setelah crash, job ditandai "unknown", tidak dikirim ulang |
-| Tidak ada generate setelah Disconnect | Disconnect memakai kunci yang sama dengan pengiriman |
-| Tidak ada generate saat Flow sedang menolak | Antrean berhenti sampai user melanjutkan |
-| Job tidak macet di "submitting" setelah restart | Pemulihan saat server menyala |
+| Profil tidak pernah dibuka dua browser | Satu antrean per user, termasuk untuk Disconnect |
+| Generate ditekan paling banyak sekali per job | Job yang terputus ditutup, tidak dikirim ulang |
+| Tidak ada generate setelah user meminta Disconnect | Permintaan dicatat dan diperiksa tepat sebelum menekan |
+| Tidak ada generate saat Flow sedang menolak | Jeda disimpan di disk |
+| Tidak ada generate di atas harga pada tombol | Harga Flow dibandingkan tepat sebelum menekan |
+| Hasil selalu milik job itu sendiri | ID media dari balasan Flow |
+| "completed" berarti ada di galeri | Galeri dibaca ulang sebelum status ditulis |
+| Hasil yang sudah tersimpan tidak ditandai gagal | Berkas dicatat di job sebelum masuk galeri |
+| Setiap job berakhir | Job yang tidak diikuti ditutup saat studio dibuka |
 
-Model ini memeriksa rancangan, bukan kode. Model tidak mencakup perilaku Google, selector UI, pemisahan antar-user, atau jaminan bahwa job pasti selesai.
+Model ini memeriksa rancangan, bukan kode. Asumsinya ditulis di awal berkas model. Model tidak mencakup perilaku Google, selector UI, atau pemisahan antar-user.
 
 **Uji di PC ini:** cookie dari jendela Edge biasa terbaca oleh Playwright, baik terlihat maupun headless. Browser kedua di profil yang sama ditolak. Uji ini memakai situs lokal, bukan Google.
 

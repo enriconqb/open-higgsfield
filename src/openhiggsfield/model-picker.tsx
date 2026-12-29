@@ -4,10 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
 import { modelsFor } from "@/generation/catalog";
+import { withBasePath } from "@/base-path";
 import { installRoster } from "@/generation/catalog/roster";
 import type { ModelEntry, Surface } from "@/generation/catalog";
 import { loadModelRoster } from "@/generation/roster-actions";
 import type { KeyProvider } from "@/generation/credentials";
+import { useActive } from "@/generation/stores/active";
 import { unwrap } from "@/lib/action-result";
 import { listModelMarks } from "@/models/actions";
 import { MODEL_MARK_LABELS, sortModelsByMark, type ModelMark } from "@/models/marks";
@@ -21,12 +23,15 @@ export function ModelPicker({
   selectedId,
   surface,
   keyKind,
+  flowModels,
   onPick,
   onClose,
 }: {
   selectedId: string;
   surface: Surface;
   keyKind: KeyProvider | null;
+  /** Null while the Google Flow account is still being read. */
+  flowModels: readonly ModelEntry[] | null;
   onPick: (model: ModelEntry) => void;
   onClose: () => void;
 }) {
@@ -74,12 +79,14 @@ export function ModelPicker({
     inputRef.current?.focus();
   }, []);
 
+  const flowWanted = useActive((state) => state.flow);
+  const setFlow = useActive((state) => state.setFlow);
+  const flowSide = flowWanted && surface !== "audio";
   const query = search.trim().toLowerCase();
   const source = keyKind === "higgsfield" ? modelsFor("higgsfield") : (roster ?? modelsFor("openrouter"));
-  const catalog = sortModelsByMark(
-    source.filter((model) => model.surface === surface),
-    marks,
-  );
+  const normalHere = source.filter((model) => model.surface === surface);
+  const flowHere = (flowModels ?? []).filter((model) => model.surface === surface);
+  const catalog = sortModelsByMark(flowSide ? flowHere : normalHere, marks);
   /* The description is searchable too: "references", "4K" and "audio" are how
      a visitor asks for a model whose name they do not remember. */
   const models = catalog.filter(
@@ -93,9 +100,29 @@ export function ModelPicker({
       role="dialog"
       aria-label="Models"
       /* The panel sizes itself from the whole surface catalog, not the matches,
-         so its height is the same before and after every keystroke. */
-      style={{ "--ohf-picker-rows": catalog.length } as CSSProperties}
+         so its height is the same before and after every keystroke. It takes the
+         longer side, so the switch does not move away from the pointer. */
+      style={{ "--ohf-picker-rows": Math.max(normalHere.length, flowHere.length) } as CSSProperties}
     >
+      {surface !== "audio" && (
+        <div className="ohf-picker-sides" role="group" aria-label="Model source">
+          {[false, true].map((flow) => (
+            <button
+              key={String(flow)}
+              type="button"
+              className="ohf-picker-side"
+              aria-pressed={flowSide === flow}
+              onClick={() => {
+                setFlow(flow);
+                setSearch("");
+                if (listRef.current) listRef.current.scrollTop = 0;
+              }}
+            >
+              {flow ? "Google Flow" : "All models"}
+            </button>
+          ))}
+        </div>
+      )}
       {/* Search leads: the catalog is long enough that typing beats scanning. */}
       <div className="ohf-picker-head">
         <span className="ohf-picker-search-ic" aria-hidden>
@@ -131,10 +158,31 @@ export function ModelPicker({
         <div className="ohf-pop-head ohf-picker-group">
           {query
             ? `${models.length} of ${catalog.length} ${SURFACE_LABELS[surface].toLowerCase()} models`
-            : `${SURFACE_LABELS[surface]} models`}
+            : flowSide
+              ? `Google Flow ${SURFACE_LABELS[surface].toLowerCase()} models`
+              : `${SURFACE_LABELS[surface]} models`}
         </div>
 
-        {models.length === 0 && (
+        {flowSide && catalog.length === 0 && (
+          <div className="ohf-picker-empty">
+            <span className="ohf-picker-empty-title">
+              {flowModels ? `No Google Flow ${SURFACE_LABELS[surface].toLowerCase()} models yet` : "Loading Google Flow models…"}
+            </span>
+            {flowModels && (
+              <>
+                <span className="ohf-picker-empty-hint">
+                  Connect your Google Flow account to use its models here. If it is already connected, open the same page
+                  and choose Check again.
+                </span>
+                <a className="ohf-btn-solid" href={withBasePath("/flow/connect")}>
+                  Connect Google Flow
+                </a>
+              </>
+            )}
+          </div>
+        )}
+
+        {catalog.length > 0 && models.length === 0 && (
           <div className="ohf-picker-empty">
             <span className="ohf-picker-empty-ic">
               <SearchIcon size={15} />

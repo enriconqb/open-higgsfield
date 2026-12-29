@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 
 import { getAuthState } from "@/auth/actions";
 import {
@@ -10,17 +10,15 @@ import {
   disconnectMyFlow,
   openMyFlowLogin,
   readMyFlowConnection,
-  readMyFlowImage,
-  startMyFlowImage,
 } from "@/flow/actions";
-import { withBasePath } from "@/base-path";
-import type { FlowAccount, FlowConnection, FlowConnectionPhase, FlowImageRun, FlowSurface } from "@/flow/connect-types";
+import type { FlowAccount, FlowConnection, FlowConnectionPhase } from "@/flow/connect-types";
+import type { Surface } from "@/generation/catalog";
 import { unwrap, type ActionResult } from "@/lib/action-result";
 
 const STATUS: Record<FlowConnectionPhase, string> = {
   not_connected: "Not connected.",
   login_window: "Sign in to Google in the Edge window, then close that window.",
-  checking: "Reading your Google Flow account…",
+  checking: "Reading your credits, models and settings from Google Flow. This takes about 20 to 30 seconds. A run in progress finishes first.",
   connected: "Connected. Google Flow is signed in.",
   failed: "Google Flow could not be read.",
 };
@@ -29,18 +27,9 @@ function creditText(credits: number): string {
   return `${credits.toLocaleString("en-US")} ${credits === 1 ? "credit" : "credits"}`;
 }
 
-function SurfaceRow({ label, surface }: { label: string; surface: FlowSurface }) {
-  return (
-    <>
-      <dt>{label}</dt>
-      <dd>
-        {surface.models.join(", ")}
-        <span>
-          Selected in Flow: {surface.current}. One Generate uses {creditText(surface.currentCredits)}.
-        </span>
-      </dd>
-    </>
-  );
+function modelNames(account: FlowAccount, surface: Surface): string {
+  const names = account.models.filter((model) => model.surface === surface).map((model) => model.label);
+  return names.join(", ") || "None";
 }
 
 function AccountSummary({ account }: { account: FlowAccount }) {
@@ -51,112 +40,24 @@ function AccountSummary({ account }: { account: FlowAccount }) {
         {creditText(account.credits)} left{account.plan ? `, ${account.plan} plan` : ""}
         {account.resets && <span>Resets {account.resets}</span>}
       </dd>
-      {account.surfaces ? (
+      {account.models.length > 0 ? (
         <>
-          <SurfaceRow label="Image models" surface={account.surfaces.image} />
-          <SurfaceRow label="Video models" surface={account.surfaces.video} />
+          <dt>Image models</dt>
+          <dd>{modelNames(account, "image")}</dd>
+          <dt>Video models</dt>
+          <dd>{modelNames(account, "video")}</dd>
         </>
       ) : (
         <>
           <dt>Models</dt>
-          <dd>Create a project in Google Flow first. Flow shows its models only inside a project.</dd>
+          <dd>
+            None read yet. Google Flow shows its models only inside a project. Create one there, then choose Check again.
+          </dd>
         </>
       )}
       <dt>Last read</dt>
       <dd>{new Date(account.checkedAt).toLocaleString()}</dd>
     </dl>
-  );
-}
-
-function ImageTest({ onRunning }: { onRunning: (running: boolean) => void }) {
-  const [prompt, setPrompt] = useState("");
-  const [visible, setVisible] = useState(true);
-  const [run, setRun] = useState<FlowImageRun | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const running = run?.phase === "running";
-
-  useEffect(() => {
-    onRunning(running);
-  }, [onRunning, running]);
-
-  useEffect(() => {
-    let live = true;
-    const read = () => {
-      void readMyFlowImage()
-        .then(unwrap)
-        .then((next) => {
-          if (live) setRun(next);
-        })
-        .catch((caught) => {
-          if (live) setError(caught instanceof Error ? caught.message : "Could not read the image test");
-        });
-    };
-    read();
-    const timer = running ? window.setInterval(read, 1500) : undefined;
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-    };
-  }, [running]);
-
-  async function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-    setRun({ phase: "running" });
-    try {
-      setRun(unwrap(await startMyFlowImage({ prompt, visible })));
-    } catch (caught) {
-      setRun(null);
-      setError(caught instanceof Error ? caught.message : "The image test did not start");
-    }
-  }
-
-  const problem = error ?? (run?.phase === "failed" || run?.phase === "unknown" ? run.error : null);
-
-  return (
-    <form className="ohf-flow-test" onSubmit={(event) => void onSubmit(event)}>
-      <label className="ohf-field">
-        <div className="ohf-field-label">Test one image</div>
-        <input
-          className="ohf-input"
-          required
-          maxLength={4000}
-          placeholder="Describe the image"
-          value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
-          disabled={running}
-        />
-      </label>
-      <label className="ohf-flow-test-visible">
-        <input
-          type="checkbox"
-          checked={visible}
-          onChange={(event) => setVisible(event.target.checked)}
-          disabled={running}
-        />
-        Show the Edge window while it works
-      </label>
-      <p className="ohf-keys-copy">
-        Uses the image model selected in Google Flow, in your latest Flow project. It stops before sending if Flow asks
-        for any credits.
-      </p>
-      <button type="submit" className="ohf-keys-save" disabled={running}>
-        {running ? "Generating in Google Flow…" : "Generate one image"}
-      </button>
-      {problem && (
-        <div className="ohf-alert" role="alert">
-          <span className="ohf-alert-text">{problem}</span>
-        </div>
-      )}
-      {run?.phase === "completed" && (
-        <figure className="ohf-flow-result">
-          <img src={withBasePath(run.imageUrl)} alt="Result from Google Flow" />
-          <figcaption>
-            Saved to your gallery. {run.model}, {creditText(run.credits)}.
-          </figcaption>
-        </figure>
-      )}
-    </form>
   );
 }
 
@@ -166,7 +67,8 @@ export function FlowConnectPanel() {
   const [connection, setConnection] = useState<FlowConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [generating, setGenerating] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [leaving, setLeaving] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -233,6 +135,18 @@ export function FlowConnectPanel() {
     }
   }
 
+  async function checkAgain() {
+    setReading(true);
+    await act(checkMyFlowSession);
+    setReading(false);
+  }
+
+  async function disconnect() {
+    setLeaving(true);
+    await act(disconnectMyFlow);
+    setLeaving(false);
+  }
+
   if (!ready || !connection) {
     return <p className="ohf-keys-copy">{actionError ?? "Loading…"}</p>;
   }
@@ -248,17 +162,24 @@ export function FlowConnectPanel() {
       </p>
       <div className="ohf-flow-connect-bar">
         <p className="ohf-flow-connect-status" role="status">
-          {STATUS[connection.phase]}
+          {leaving
+            ? "Disconnecting. A run already sent to Google Flow finishes first. Waiting runs are not sent."
+            : STATUS[reading ? "checking" : connection.phase]}
         </p>
         <div className="ohf-flow-connect-actions">
+          {phase === "connected" && (
+            <Link href="/" className="ohf-keys-save ohf-flow-open">
+              Open the studio
+            </Link>
+          )}
           {hasSession ? (
             <button
               type="button"
-              className="ohf-keys-save"
-              onClick={() => void act(checkMyFlowSession)}
-              disabled={busy || generating}
+              className="ohf-btn-quiet"
+              onClick={() => void checkAgain()}
+              disabled={busy}
             >
-              {busy ? "Working…" : "Check again"}
+              {reading ? "Reading…" : "Check again"}
             </button>
           ) : (
             <button
@@ -274,8 +195,8 @@ export function FlowConnectPanel() {
             <button
               type="button"
               className="ohf-btn-quiet"
-              onClick={() => void act(disconnectMyFlow)}
-              disabled={busy || generating || phase === "checking"}
+              onClick={() => void disconnect()}
+              disabled={busy || phase === "checking"}
             >
               {phase === "login_window" ? "Cancel" : "Disconnect"}
             </button>
@@ -288,7 +209,12 @@ export function FlowConnectPanel() {
         </div>
       )}
       {connection.account && <AccountSummary account={connection.account} />}
-      {phase === "connected" && <ImageTest onRunning={setGenerating} />}
+      {hasSession && (
+        <p className="ohf-keys-copy">
+          Check again reads your models and their settings from Google Flow again. Use it when Flow adds or changes a
+          model.
+        </p>
+      )}
       <p className="ohf-auth-foot">
         <Link href="/account">Account</Link>
         {" · "}

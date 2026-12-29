@@ -1,3 +1,4 @@
+import { flowModel } from "./flow";
 import { dop } from "./dop";
 import { flux2 } from "./flux-2";
 import { flux3 } from "./flux-3";
@@ -131,10 +132,11 @@ export function tunedOpenRouterModels(): ModelEntry[] {
 }
 
 export function getModel(id: string): ModelEntry {
-  const model = runtimeModel(id) ?? ALL_MODELS.find((entry) => entry.id === id);
+  const model = flowModel(id) ?? runtimeModel(id) ?? ALL_MODELS.find((entry) => entry.id === id);
   if (!model) throw new Error(`Unknown model: ${id}`);
   return model;
 }
 
 export type { GenerationPlane, MediaItem, MediaRole, ModelEntry, PlatformPaths, Surface } from "./types";
+export { flowCreditsFor, installFlowModels, isFlowModel } from "./flow";
 export { parseSettings };

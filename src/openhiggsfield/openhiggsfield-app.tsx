@@ -12,7 +12,9 @@ import { platformKeyKind, submitGeneration } from "@/generation/actions";
 import { rehostDataMedia } from "@/generation/upload";
 import { MissingCredentialsError } from "@/generation/credentials";
 import type { KeyProvider } from "@/generation/credentials";
-import { getModel, modelsFor } from "@/generation/catalog";
+import { snapSettings } from "@/generation/capabilities";
+import { flowCreditsFor, getModel, installFlowModels, isFlowModel, modelsFor, parseSettings } from "@/generation/catalog";
+import { readMyFlowConnection } from "@/flow/actions";
 import { installRoster } from "@/generation/catalog/roster";
 import { loadModelRoster } from "@/generation/roster-actions";
 import type { GenerationPlane, MediaItem, ModelEntry, Surface } from "@/generation/catalog";
@@ -205,7 +207,7 @@ function failureText(status: GenerationStatus): string {
   return "the platform reported a failure";
 }
 
-function describeError(caught: unknown): string {
+function describeError(caught: unknown, modelId: string): string {
   const message = caught instanceof Error ? caught.message : String(caught);
   if (caught instanceof AuthRequiredError || message.includes("Login required")) {
     return "Sign in to generate.";
@@ -213,6 +215,7 @@ function describeError(caught: unknown): string {
   if (caught instanceof MissingCredentialsError || message.includes("Missing platform key")) {
     return "Add your platform key to generate.";
   }
+  if (isFlowModel(modelId)) return `Google Flow: ${message}`;
   return `Generation failed — ${message}. Try again; if it repeats, check the key in the sidebar.`;
 }
 
@@ -237,11 +240,30 @@ function findKnownModel(id: string, surface: Surface, roster: readonly ModelEntr
   }
 }
 
+/** The remembered model of the side in use, or that side's first one. Google Flow
+    without models for this surface falls back to the normal list. */
+function preferredModel(
+  surface: Surface,
+  normal: readonly ModelEntry[],
+  flowModels: readonly ModelEntry[],
+): ModelEntry | undefined {
+  const { flow, flowBySurface, modelBySurface } = useActive.getState();
+  const flowHere = flow && surface !== "audio" ? flowModels.filter((entry) => entry.surface === surface) : [];
+  const onFlow = flowHere.length > 0;
+  const list = onFlow ? flowHere : normal.filter((entry) => entry.surface === surface);
+  const remembered = (onFlow ? flowBySurface : modelBySurface)[surface];
+  return list.find((entry) => entry.id === remembered) ?? list[0];
+}
+
 export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: string }) {
   savedRoster();
   const surface = useActive((state) => state.surface);
   const modelId = useActive((state) => state.model);
   const setModel = useActive((state) => state.setModel);
+  const flowWanted = useActive((state) => state.flow);
+  const setFlow = useActive((state) => state.setFlow);
+  /* Null until the Google Flow account is read, empty when it is not usable. */
+  const [flowModels, setFlowModels] = useState<readonly ModelEntry[] | null>(null);
   const [openRouterModels, setOpenRouterModels] = useState<readonly ModelEntry[] | null>(null);
   const model = findKnownModel(modelId, surface, openRouterModels);
   const setSettings = useSettings((state) => state.set);
@@ -484,16 +506,30 @@ function persistLocal(records: RunRecord[]) {
         setTeamBalance(state.teamBalance);
         setKeyConfigured(state.hasApiKey);
         if (state.user) {
+          const flowRead = readMyFlowConnection()
+            .then(unwrap)
+            .then(({ phase, account }) => (phase === "connected" || phase === "checking" ? (account?.models ?? []) : []))
+            .catch((): ModelEntry[] => [])
+            .then((models) => {
+              installFlowModels(models);
+              setFlowModels(models);
+              return models;
+            });
           return platformKeyKind().then(unwrap).then((kind) => {
             setKeyKind(kind);
             setKindReady(true);
-            if (!state.hasApiKey && state.activeTeamId == null) setKeysOpen(true);
+            if (state.hasApiKey || state.activeTeamId != null) return;
+            void flowRead.then((models) => {
+              if (models.length === 0) setKeysOpen(true);
+            });
           });
         }
+        setFlowModels([]);
         setKeyKind(null);
         setKindReady(true);
       })
       .catch(() => {
+        setFlowModels((current) => current ?? []);
         setKindReady(true);
       });
   }, []);
@@ -524,16 +560,11 @@ function persistLocal(records: RunRecord[]) {
 
   useEffect(() => {
     if (!storeReady || !kindReady) return;
-    const visible = keyKind === "higgsfield" ? modelsFor("higgsfield") : openRouterModels;
-    if (!visible) return;
-    const remembered = modelBySurface[surface] || modelId;
-    if (visible.some((entry) => entry.id === remembered)) {
-      if (remembered !== modelId) setModel(remembered);
-      return;
-    }
-    const next = visible.find((entry) => entry.surface === surface);
-    if (next) setModel(next.id);
-  }, [keyKind, kindReady, modelBySurface, modelId, openRouterModels, setModel, storeReady, surface]);
+    if (flowWanted && surface !== "audio" && !flowModels) return;
+    const normal = keyKind === "higgsfield" ? modelsFor("higgsfield") : openRouterModels;
+    const next = preferredModel(surface, normal ?? [], flowModels ?? []);
+    if (next && next.id !== modelId) setModel(next.id);
+  }, [flowModels, flowWanted, keyKind, kindReady, modelBySurface, modelId, openRouterModels, setModel, storeReady, surface]);
 
   useEffect(() => {
     alive.current = true;
@@ -580,7 +611,11 @@ function persistLocal(records: RunRecord[]) {
           const failure = records[0]?.error ?? "the platform reported a failure";
           setError(
             (prev) =>
-              prev ?? `Run not delivered — ${failure}. Adjust the prompt or settings and retry.`,
+              prev ??
+              /* Flow may have made and charged for it, so this never says "retry". */
+              (isFlowModel(draft.modelId)
+                ? `Google Flow: ${failure}`
+                : `Run not delivered — ${failure}. Adjust the prompt or settings and retry.`),
           );
         }
       } catch (caught) {
@@ -596,7 +631,7 @@ function persistLocal(records: RunRecord[]) {
           );
           return;
         }
-        const message = describeError(caught);
+        const message = describeError(caught, draft.modelId);
         if (message.includes("Sign in")) {
           window.location.href = apiUrl("/login");
           return;
@@ -616,6 +651,9 @@ function persistLocal(records: RunRecord[]) {
     const groups = new Map<string, RunRecord[]>();
     for (const record of historyRef.current) {
       if (record.status !== "running" || !record.requestId) continue;
+      /* A teammate's Flow run answers only to them. Its tile arrives with the team gallery. */
+      const mine = !record.createdBy || !usernameRef.current || record.createdBy === usernameRef.current;
+      if (isFlowModel(record.modelId) && !mine) continue;
       const rows = groups.get(record.requestId) ?? [];
       rows.push(record);
       groups.set(record.requestId, rows);
@@ -676,13 +714,11 @@ function persistLocal(records: RunRecord[]) {
       galleryRef.current?.scrollTo({ top: 0 });
       if (next !== "image" && next !== "video" && next !== "audio") return;
       if (next === surface) return;
-      const source = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
-      const list = source.filter((entry) => entry.surface === next);
-      const remembered = useActive.getState().modelBySurface[next];
-      const pick = list.find((entry) => entry.id === remembered) ?? list[0];
+      const normal = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
+      const pick = preferredModel(next, normal, flowModels ?? []);
       if (pick) setModel(pick.id);
     },
-    [keyKind, openRouterModels, setModel, surface],
+    [flowModels, keyKind, openRouterModels, setModel, surface],
   );
 
   /* Presses do not wait on each other. A press snapshots its own plane, opens
@@ -694,7 +730,7 @@ function persistLocal(records: RunRecord[]) {
       window.location.href = apiUrl("/login");
       return;
     }
-    if (!keyConfigured && activeTeamId == null) {
+    if (!keyConfigured && activeTeamId == null && !isFlowModel(model.id)) {
       setKeysOpen(true);
       setError("Add your platform key to generate.");
       return;
@@ -733,6 +769,8 @@ function persistLocal(records: RunRecord[]) {
     const mentions = source.mentions.filter((mention) => !mention.url.startsWith("blob:"));
 
     const entry = getModel(plane.model);
+    /* The run states every setting Flow will use, not only the changed ones. */
+    if (isFlowModel(entry.id)) plane.settings = parseSettings(entry, snapSettings(entry, plane.settings));
     const ratio = ratioToCss(
       plane.settings.aspectRatio,
       entry.surface === "image" ? "4 / 3" : entry.surface === "audio" ? "16 / 5" : "16 / 9",
@@ -785,7 +823,9 @@ function persistLocal(records: RunRecord[]) {
       try {
         const hosted = await rehostDataMedia(plane);
         draft.media = durableMedia(hosted);
-        const queued = unwrap(await submitGeneration(hosted));
+        const queued = unwrap(
+          await submitGeneration(hosted, isFlowModel(entry.id) ? flowCreditsFor(entry, plane.settings) : null),
+        );
         if (queued.immediate) {
           const rows = terminalRows(queued.requestId, draft, queued.immediate);
           setHistory((prev) => {
@@ -806,7 +846,7 @@ function persistLocal(records: RunRecord[]) {
         await resume(queued.requestId, draft);
       } catch (caught) {
         if (!alive.current) return;
-        const message = describeError(caught);
+        const message = describeError(caught, entry.id);
         if (message.includes("Sign in")) {
           window.location.href = apiUrl("/login");
         } else if (activeTeamId == null && message.includes("platform key")) {
@@ -836,6 +876,7 @@ function persistLocal(records: RunRecord[]) {
       }
       if (model) {
         setModel(record.modelId);
+        if (model.surface !== "audio") setFlow(isFlowModel(record.modelId));
         if (record.settings) setSettings(record.modelId, record.settings);
         storesFor(model.surface)
           .media.getState()
@@ -848,7 +889,7 @@ function persistLocal(records: RunRecord[]) {
       setError(null);
       setFocusNonce((n) => n + 1);
     },
-    [setModel, setSettings],
+    [setFlow, setModel, setSettings],
   );
 
   const toggleFavorite = useCallback((record: RunRecord) => {
@@ -1133,6 +1174,7 @@ function persistLocal(records: RunRecord[]) {
             onLogout={() => {
               void logoutAccount().then(unwrap).then(() => {
                 setUser(null);
+                setFlowModels([]);
                 setKeyConfigured(false);
                 setKeyKind(null);
                 setKeysOpen(false);
@@ -1185,6 +1227,7 @@ function persistLocal(records: RunRecord[]) {
             surface={surface}
             model={model}
             keyKind={keyKind}
+            flowModels={flowModels}
             generating={busy}
             error={error}
             focusNonce={focusNonce}

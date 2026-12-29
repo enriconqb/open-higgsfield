@@ -1,4 +1,4 @@
-/* Model-checks the proposed Connect/worker design.
+/* Model-checks the Connect and studio run design.
    node .scratch/google-flow-bridge/formal/run.mjs
    Needs Java on PATH or JAVA_BIN, and tla2tools.jar, which
    .cursor/skills/verify-team-credits/run.mjs downloads. */
@@ -15,29 +15,40 @@ if (!existsSync(jar)) throw new Error(`Missing ${jar}. Run verify-team-credits o
 mkdirSync(work, { recursive: true });
 copyFileSync(path.join(here, "FlowSession.tla"), path.join(work, "FlowSession.tla"));
 
-const ALL = ["OneBrowserPerProfile", "AtMostOneClick", "NoClickAfterDisconnect", "NoClickWhileCooling", "NoStuckSubmit"];
-function check(name, broken, invariants) {
-  writeFileSync(path.join(work, `${name}.cfg`), `CONSTANTS\n  Jobs = {j1, j2, j3}\n  Break = "${broken}"\nSPECIFICATION Spec\nINVARIANTS ${invariants.join(" ")}\n`);
-  const run = spawnSync(process.env.JAVA_BIN ?? "java", ["-cp", jar, "tlc2.TLC", "-deadlock", "-workers", "auto", "-metadir", `states-${name}`, "-config", `${name}.cfg`, "FlowSession.tla"], { cwd: work, encoding: "utf8" });
+const ALL = ["OneBrowserPerProfile", "AtMostOneClick", "NoClickAfterDisconnect", "NoClickWhileCooling", "NoClickAbovePrice", "OwnFilesOnly", "CompletedIsInGallery", "DeliveredIsNotFailed"];
+function check(name, broken, checked, { jobs = "j1, j2, j3", spec = "Spec", kind = "INVARIANTS" } = {}) {
+  writeFileSync(path.join(work, `${name}.cfg`), `CONSTANTS\n  Jobs = {${jobs}}\n  Break = "${broken}"\nSPECIFICATION ${spec}\n${kind} ${checked.join(" ")}\n`);
+  const run = spawnSync(process.env.JAVA_BIN ?? "java", ["-cp", jar, "tlc2.TLC", "-deadlock", "-workers", "auto", "-metadir", `states-${name}`, "-config", `${name}.cfg`, "FlowSession.tla"], { cwd: work, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (run.error) throw run.error;
   return { code: run.status, out: run.stdout + run.stderr };
 }
 
 let failed = 0;
 const report = (ok, text) => { if (!ok) failed += 1; console.log(`${ok ? "PASS" : "FAIL"}  ${text}`); };
+const states = ({ out }) => out.match(/^\d+ states generated.*$/m)?.[0] ?? out.slice(-1500);
 const good = check("design", "none", ALL);
-report(good.code === 0, `design: ${good.out.match(/^\d+ states generated.*$/m)?.[0] ?? good.out}`);
+report(good.code === 0, `design, 3 runs, ${ALL.length} invariants: ${states(good)}`);
+const live = { jobs: "j1, j2", spec: "FairSpec", kind: "PROPERTIES" };
+const ends = check("liveness", "none", ["EveryRunEnds"], live);
+report(ends.code === 0, `every run ends, 2 runs: ${states(ends)}`);
+const stuck = check("liveness-broken", "no-recovery", ["EveryRunEnds"], live);
+report(/Temporal properties were violated/.test(stuck.out), "without guard no-recovery: EveryRunEnds is violated, as expected");
 const cases = [
-  ["none", "NeverCompletes"],
-  ["no-pid-file", "OneBrowserPerProfile"],
+  ["none", "NeverDelivers"],
+  ["no-queue", "OneBrowserPerProfile"],
+  ["no-lock", "OneBrowserPerProfile"],
   ["resend-after-crash", "AtMostOneClick"],
-  ["no-lock", "NoClickAfterDisconnect"],
+  ["ignore-disconnect", "NoClickAfterDisconnect"],
   ["no-cooldown", "NoClickWhileCooling"],
-  ["no-recovery", "NoStuckSubmit"],
+  ["cooldown-in-memory", "NoClickWhileCooling"],
+  ["no-price-check", "NoClickAbovePrice"],
+  ["any-new-file", "OwnFilesOnly"],
+  ["trust-gallery", "CompletedIsInGallery"],
+  ["forget-saved", "DeliveredIsNotFailed"],
 ];
 for (const [broken, invariant] of cases) {
   const { out } = check(`${broken}-${invariant}`, broken, [invariant]);
   const caught = out.includes(`Invariant ${invariant} is violated`);
-  report(caught, broken === "none" ? "a job can complete in the model" : `without guard ${broken}: ${invariant} is violated, as expected`);
+  report(caught, broken === "none" ? "a run can reach the gallery in the model" : `without guard ${broken}: ${invariant} is violated, as expected`);
 }
 process.exit(failed ? 1 : 0);

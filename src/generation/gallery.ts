@@ -1,6 +1,6 @@
 import type { RowDataPacket } from "mysql2/promise";
 
-import { execute, queryOne } from "@/db/client";
+import { execute, queryOne, queryRows } from "@/db/client";
 import { getModel } from "@/generation/catalog";
 import type { Surface } from "@/generation/catalog";
 import { isRunRecord, retainPlayedMedia, type RunRecord } from "@/openhiggsfield/history";
@@ -273,6 +273,21 @@ export async function mirrorJobToGallery(userId: number, job: ApiJobRow): Promis
     instead of adding a second one beside it. */
 export async function mirrorStudioJobToGallery(userId: number, job: ApiJobRow): Promise<void> {
   await mirrorJob(userId, job, "studio");
+}
+
+/** Drops the run's tiles that still say "running" and counts its finished ones. */
+export async function settleGalleryRun(userId: number, requestId: string): Promise<number> {
+  const rows = await queryRows<RowDataPacket & { client_id: string; status: string | null; files: number | null }>(
+    `SELECT client_id, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.status')) AS status,
+            JSON_LENGTH(JSON_EXTRACT(payload, '$.urls')) AS files
+       FROM generation_results WHERE user_id = ? AND (client_id = ? OR client_id LIKE ?)`,
+    [userId, requestId, `${requestId}#%`],
+  );
+  for (const row of rows) {
+    if (row.status !== "running") continue;
+    await execute(`DELETE FROM generation_results WHERE user_id = ? AND client_id = ?`, [userId, row.client_id]);
+  }
+  return rows.filter((row) => row.status === "completed" && Number(row.files) > 0).length;
 }
 
 async function teamIdForToken(tokenId: number | null): Promise<number | null> {

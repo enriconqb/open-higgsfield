@@ -13,7 +13,7 @@ import {
 
 import type { OpenRouterCaps } from "./capabilities";
 import { createApiJob, TERMINAL_JOB_STATUSES } from "./api-jobs";
-import { getModel } from "./catalog";
+import { getModel, isFlowModel } from "./catalog";
 import type { GenerationPlane } from "./catalog/types";
 import { MissingCredentialsError } from "./credentials";
 import type { KeyProvider } from "./credentials";
@@ -28,6 +28,7 @@ import {
   type GenerationCredentials,
 } from "./engine";
 import type { OpenRouterQuote } from "./estimate";
+import { flowStatuses, isFlowRequest, submitFlowGeneration } from "@/flow/generate";
 import { mirrorStudioJobToGallery } from "./gallery";
 import { openRouterBaseUrl } from "./platform";
 import type { QueuedGeneration, StatusResult } from "./platform";
@@ -69,8 +70,15 @@ export type GenerationSubmit = QueuedGeneration | { error: string };
 
 export async function submitGeneration(
   plane: GenerationPlane,
+  /** Google Flow only: the credits on the button that was pressed. */
+  shownCredits: number | null = null,
 ): Promise<ActionResult<QueuedGeneration>> {
   return run(async () => {
+    if (isFlowModel(plane.model)) {
+      const user = await requireActiveUser();
+      const { workspaceFor } = await import("@/teams/access");
+      return submitFlowGeneration(user.id, (await workspaceFor(user)).teamId, plane, shownCredits);
+    }
     const { syncModelRoster } = await import("./roster-store");
     await syncModelRoster(false);
     const context = await sessionContext();
@@ -177,7 +185,24 @@ function errorTextOf(value: unknown): string | null {
     next submit — the fan-out belongs on this side of the call, where it is
     genuinely parallel. */
 export async function getGenerationStatuses(data: unknown): Promise<ActionResult<StatusResult[]>> {
-  return run(async () => statusesFor(await sessionContext(), parseRequestIds(data)));
+  return run(async () => {
+    const requestIds = parseRequestIds(data);
+    const flowIds = requestIds.filter(isFlowRequest);
+    const otherIds = requestIds.filter((requestId) => !isFlowRequest(requestId));
+    /* Flow runs need no platform key, so a person without one can still follow them. */
+    const [flow, other] = await Promise.all([
+      flowIds.length ? requireActiveUser().then((user) => flowStatuses(user.id, flowIds)) : [],
+      otherIds.length ? sessionContext()
+            .then((context) => statusesFor(context, otherIds))
+            .catch((caught): StatusResult[] => {
+              if (flowIds.length === 0) throw caught;
+              const error = caught instanceof Error ? caught.message : String(caught);
+              return otherIds.map((requestId) => ({ requestId, error }));
+            })
+        : [],
+    ]);
+    return [...flow, ...other];
+  });
 }
 
 /** The studio identity: session cookie for the user, stored key for the spend. */

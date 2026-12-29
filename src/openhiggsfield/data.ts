@@ -118,6 +118,7 @@ const SETTING_LABELS: Record<string, string> = {
   batchSize: "Batch size",
   enhancePrompt: "Enhance prompt",
   thinking: "Thinking",
+  thinkingLevel: "Thinking level",
   numImages: "Images",
   sound: "Sound",
   cfgScale: "CFG",
