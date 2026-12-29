@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import { getModel, isFlowModel } from "../catalog";
+import { getModel, isFlowModel, type AttachmentMode } from "../catalog";
 import type { Surface } from "../catalog/types";
 import { browserStorage } from "./browser-storage";
 
@@ -17,9 +17,12 @@ type ActiveState = {
   /** The person wants Google Flow models. Audio has none, so it ignores this. */
   flow: boolean;
   flowBySurface: Partial<Record<Surface, string>>;
+  /** What a Google Flow video starts from. Other models ignore it. */
+  attachmentMode: AttachmentMode;
   batch: number;
   setModel: (id: string) => void;
   setFlow: (on: boolean) => void;
+  setAttachmentMode: (mode: AttachmentMode) => void;
   setBatch: (count: number) => void;
 };
 
@@ -31,6 +34,7 @@ export const useActive = create<ActiveState>()(
       modelBySurface: { image: "flux-2", video: "seedance-2.5", audio: "voxtral-mini" },
       flow: false,
       flowBySurface: {},
+      attachmentMode: "frames",
       batch: 1,
       setModel: (id) => {
         const model = getModel(id);
@@ -51,6 +55,7 @@ export const useActive = create<ActiveState>()(
         });
       },
       setFlow: (on) => set({ flow: on }),
+      setAttachmentMode: (mode) => set({ attachmentMode: mode }),
       setBatch: (count) =>
         set((state) => {
           const batch = Math.min(MAX_BATCH, Math.max(1, Math.round(count)));
@@ -66,6 +71,7 @@ export const useActive = create<ActiveState>()(
         modelBySurface: state.modelBySurface,
         flow: state.flow,
         flowBySurface: state.flowBySurface,
+        attachmentMode: state.attachmentMode,
         batch: state.batch,
       }),
       onRehydrateStorage: () => (state) => {

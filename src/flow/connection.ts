@@ -4,7 +4,7 @@ import path from "node:path";
 
 import type { Page } from "playwright-core";
 
-import { installFlowModels } from "@/generation/catalog/flow";
+import { flowRoles, installFlowModels } from "@/generation/catalog/flow";
 
 import type { FlowAccount, FlowBalance, FlowConnection } from "./connect-types";
 import { openFlowHome, readFlowAccount, readFlowBalance } from "./flow-page";
@@ -48,6 +48,21 @@ const profileDir = (userId: number) => path.join(userDir(userId), "profile");
 const pidFile = (userId: number) => path.join(userDir(userId), "login.pid");
 /** Written only after Flow was read signed in, so a restart can tell. */
 const accountFile = (userId: number) => path.join(userDir(userId), "account.json");
+
+/** The person's answer to Google's question about rights to uploaded images, for this account only. */
+const imageRightsFile = (userId: number) => path.join(userDir(userId), "image-rights");
+
+export async function hasImageRights(userId: number): Promise<boolean> {
+  return exists(imageRightsFile(userId));
+}
+
+/** False when no account is connected, or it is being disconnected. */
+export async function agreeToImageRights(userId: number): Promise<boolean> {
+  const { connection: now, disconnecting } = await entryFor(userId);
+  if (disconnecting || (now.phase !== "connected" && now.phase !== "checking")) return false;
+  await writeFile(imageRightsFile(userId), new Date().toISOString(), "utf8");
+  return true;
+}
 
 function connection(
   phase: FlowConnection["phase"],
@@ -102,7 +117,8 @@ function savedAccount(saved: string): FlowAccount | null {
     /* The server stopped while writing it. */
     return null;
   }
-  return { ...account, models: account.models ?? [], creditsAt: account.creditsAt ?? account.checkedAt };
+  const models = (account.models ?? []).map((model) => ({ ...model, roles: flowRoles(model.id, model.surface) }));
+  return { ...account, models, creditsAt: account.creditsAt ?? account.checkedAt };
 }
 
 function serial<T>(entry: Entry, work: () => Promise<T>): Promise<T> {
@@ -173,6 +189,8 @@ async function checkUnlocked(userId: number, entry: Entry): Promise<void> {
 
 async function signedOut(userId: number, entry: Entry): Promise<void> {
   await rm(accountFile(userId), { force: true });
+  /* The next sign-in may be another account. */
+  await rm(imageRightsFile(userId), { force: true });
   entry.connection = connection("not_connected", "Google is not signed in. Open the Edge window to sign in.");
 }
 
@@ -335,7 +353,7 @@ export async function flowCredits(userId: number): Promise<number | null> {
   return account && (phase === "connected" || phase === "checking") ? account.credits : null;
 }
 
-/** A file kept beside the profile. Disconnect deletes it, except the `sent-` notes. */
+/** A file kept beside the profile. Disconnect deletes it, except the `sent-` notes and the cooldown. */
 export function flowUserFile(userId: number, name: string): string {
   return path.join(userDir(userId), name);
 }
@@ -352,10 +370,10 @@ export async function disconnectFlow(userId: number, forget = false): Promise<Fl
         execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve());
       });
     }
-    /* Notes of paid results stay, so signing in again can still fetch them. */
+    /* Notes of paid results stay, so signing in again can still fetch them. The cooldown stays, because Google does not forget it. */
     const names = forget ? ["."] : await readdir(userDir(userId)).catch(() => [] as string[]);
     for (const name of names) {
-      if (name.startsWith("sent-")) continue;
+      if (name.startsWith("sent-") || name === "cooling-until") continue;
       await rm(path.join(userDir(userId), name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     }
     return (entry.connection = connection("not_connected"));

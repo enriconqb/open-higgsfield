@@ -1,13 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
 import { withBasePath } from "@/base-path";
 import { openRouterCapabilities, openRouterQuote } from "@/generation/actions";
 import { overlayModel, snapSettings } from "@/generation/capabilities";
 import type { OpenRouterCaps } from "@/generation/capabilities";
-import { flowCreditsFor, isFlowModel, parseSettings } from "@/generation/catalog";
+import {
+  attachedItems,
+  attachedMentions,
+  flowAttachmentProblem,
+  flowCreditsFor,
+  hasAttachmentModes,
+  inAttachmentMode,
+  isFlowModel,
+  parseSettings,
+} from "@/generation/catalog";
+import { agreeFlowImageRights, readFlowImageRights } from "@/flow/actions";
 import { estimateUsd, formatUsd } from "@/generation/estimate";
 import type { OpenRouterQuote } from "@/generation/estimate";
 import type { ModelEntry, Surface } from "@/generation/catalog";
@@ -79,7 +89,7 @@ function popoverWidth(id: string, model: ModelEntry): number {
 
 export function Composer({
   surface,
-  model,
+  model: entry,
   keyKind,
   flowModels,
   generating,
@@ -122,6 +132,9 @@ export function Composer({
   onError: (message: string | null) => void;
   onGenerate: (costUsd?: number) => void;
 }) {
+  const attachmentMode = useActive((state) => state.attachmentMode);
+  const setAttachmentMode = useActive((state) => state.setAttachmentMode);
+  const model = useMemo(() => inAttachmentMode(entry, attachmentMode), [attachmentMode, entry]);
   const setModel = useActive((state) => state.setModel);
   const batch = useActive((state) => state.batch);
   const setBatch = useActive((state) => state.setBatch);
@@ -163,6 +176,7 @@ export function Composer({
   }, [caps, openRouter, model, settings]);
   const values = parseSettings(tuned, snapped);
   const tray = useMediaTray(model, onError);
+  const attached = useMemo(() => attachedItems(model, tray.items), [model, tray.items]);
 
   /* An edit keeps the clip it is handed, so that clip's own length is the only
      sensible default for its output duration — the provider's own fallback is
@@ -219,19 +233,46 @@ export function Composer({
   /* A run in flight is not a lock: it holds its own tile in the grid, so the
      only thing that can stop a press is having nothing to say. */
   useEffect(() => {
-    const next = syncPromptMentions(prompt.text, prompt.mentions ?? [], tray.items);
+    const next = syncPromptMentions(prompt.text, prompt.mentions ?? [], attached);
     if (next.text === prompt.text && sameMentionList(prompt.mentions ?? [], next.mentions)) return;
     prompt.restore(next.text, next.mentions);
-  }, [prompt, tray.items]);
+  }, [prompt, attached]);
 
   const mentionPreview = resolvePromptMentions({
     text: prompt.text,
-    catalog: prompt.mentions ?? [],
+    catalog: attachedMentions(model, prompt.mentions ?? [], attached),
     roles: tuned.roles,
-    existing: tray.items,
+    existing: attached,
   });
-  const mentionOptions = mentionAt ? mentionChoices(tray.items, mentionAt.query) : [];
-  const disabled = mentionPreview.text.trim().length === 0;
+  const mentionOptions = mentionAt ? mentionChoices(attached, mentionAt.query) : [];
+  /* Google asks this once per account, before the first picture. */
+  const [imageRights, setImageRights] = useState<boolean | null>(null);
+  const sendsImages = flow && attached.length > 0;
+  useEffect(() => {
+    if (!sendsImages || imageRights !== null) return;
+    let live = true;
+    void readFlowImageRights()
+      .then(unwrap)
+      .then((agreed) => live && setImageRights(agreed))
+      .catch(() => live && setImageRights(false));
+    return () => {
+      live = false;
+    };
+  }, [imageRights, sendsImages]);
+  /* Disconnecting in another tab forgets the answer, so look again when the person comes back. */
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === "visible") setImageRights(null);
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, []);
+  const blocked =
+    mentionPreview.text.trim().length === 0
+      ? "Write a prompt first"
+      : (flowAttachmentProblem(model, attached) ??
+        (sendsImages && !imageRights ? "Confirm your rights to these images first" : null));
+  const disabled = blocked !== null;
 
   /* One batch control, two mechanisms. A model that declares its own
      results-per-request gets that setting written; the rest are submitted once
@@ -437,7 +478,7 @@ export function Composer({
   const attachLabel = tray.allFull ? "Change the inputs" : "Add an input";
   const settingKey = overlay?.startsWith(SETTING) ? overlay.slice(SETTING.length) : null;
   const generateLabel = batchValue > 1 ? `Generate ${batchValue} results` : "Generate";
-  const generateTip = disabled ? "Write a prompt first" : `${generateLabel} · ${shortcut ?? "⌘↵"}`;
+  const generateTip = blocked ?? `${generateLabel} · ${shortcut ?? "⌘↵"}`;
 
   return (
     <div className="ohf-dock" ref={dockRef} data-selecting={selecting}>
@@ -485,6 +526,8 @@ export function Composer({
             onLoadOlder={onLoadOlder}
             staged={tray.staged}
             uploading={tray.uploading}
+            mode={hasAttachmentModes(entry) ? attachmentMode : null}
+            onMode={setAttachmentMode}
             onUpload={tray.begin}
             onApply={tray.apply}
             onForget={tray.forgetUpload}
@@ -547,9 +590,35 @@ export function Composer({
                 <a href={withBasePath("/flow/connect")}>Open Google Flow</a>
               </p>
             )}
-            {flow && tray.items.length > 0 && (
+            {sendsImages && flowAttachmentProblem(model, attached) && (
               <p className="ohf-composer-note" role="status">
-                Google Flow gets only the prompt here. Attached files are not sent.
+                {flowAttachmentProblem(model, attached)}.
+              </p>
+            )}
+            {sendsImages && imageRights === false && (
+              <p className="ohf-composer-note" role="status">
+                Vicend uploads these images to your Google Flow project. Google asks you to have the{" "}
+                <a href="https://policies.google.com/terms#toc-relationship" target="_blank" rel="noreferrer">
+                  necessary rights
+                </a>{" "}
+                to every image you upload, including images of minors, not to infringe, deceive, harass or harm, and to
+                follow its{" "}
+                <a href="https://policies.google.com/terms/generative-ai/use-policy" target="_blank" rel="noreferrer">
+                  Prohibited Use Policy
+                </a>
+                .{" "}
+                <button
+                  type="button"
+                  className="ohf-chip"
+                  onClick={() => {
+                    void agreeFlowImageRights()
+                      .then(unwrap)
+                      .then(() => setImageRights(true))
+                      .catch((caught) => onError(caught instanceof Error ? caught.message : "Could not save this. Try again."));
+                  }}
+                >
+                  I agree
+                </button>
               </p>
             )}
 
@@ -563,7 +632,7 @@ export function Composer({
                     type="button"
                     className="ohf-attach ohf-tip ohf-tip--start"
                     data-tip={attachLabel}
-                    disabled={tray.allFull}
+                    disabled={tray.allFull && !hasAttachmentModes(entry)}
                     aria-label={tray.uploading ? "Uploading" : attachLabel}
                     aria-expanded={overlay === ASSETS}
                     aria-haspopup="dialog"

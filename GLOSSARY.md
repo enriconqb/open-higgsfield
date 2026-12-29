@@ -39,3 +39,19 @@ _Avoid_: default generate, API generate
 **Connect Google Flow**:
 Linking a Vicend user's own Google account so the studio can operate that **Google Flow** session.
 _Avoid_: Login with Google, Google OAuth login
+
+**Attachment**:
+A still image, clip, or sound a person adds beside the prompt to guide a result.
+_Avoid_: asset, ingredient, input file
+
+**Frames**:
+**Attachments** that fix how a video begins and, optionally, how it ends: one start frame and one end frame.
+_Avoid_: first image, last image, keyframes
+
+**References**:
+**Attachments** that show what should appear in the result, without fixing any moment of it.
+_Avoid_: ingredients, style images, sample images
+
+**Attachment mode**:
+The choice between **Frames** and **References** for one video, where a model accepts only one of them at a time.
+_Avoid_: input type, tab, video mode

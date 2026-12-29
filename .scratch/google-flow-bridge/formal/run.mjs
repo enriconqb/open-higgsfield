@@ -15,7 +15,7 @@ if (!existsSync(jar)) throw new Error(`Missing ${jar}. Run verify-team-credits o
 mkdirSync(work, { recursive: true });
 copyFileSync(path.join(here, "FlowSession.tla"), path.join(work, "FlowSession.tla"));
 
-const ALL = ["OneBrowserPerProfile", "AtMostOneClick", "NoClickAfterDisconnect", "NoClickWhileCooling", "NoClickAbovePrice", "OwnFilesOnly", "CompletedIsInGallery", "DeliveredIsNotFailed"];
+const ALL = ["OneBrowserPerProfile", "AtMostOneClick", "NoClickAfterDisconnect", "NoClickWhileCooling", "NoClickAbovePrice", "OwnFilesOnly", "OwnImagesOnly", "NoUploadWithoutRights", "CompletedIsInGallery", "DeliveredIsNotFailed"];
 function check(name, broken, checked, { jobs = "j1, j2, j3", spec = "Spec", kind = "INVARIANTS" } = {}) {
   writeFileSync(path.join(work, `${name}.cfg`), `CONSTANTS\n  Jobs = {${jobs}}\n  Break = "${broken}"\nSPECIFICATION ${spec}\n${kind} ${checked.join(" ")}\n`);
   const run = spawnSync(process.env.JAVA_BIN ?? "java", ["-cp", jar, "tlc2.TLC", "-deadlock", "-workers", "auto", "-metadir", `states-${name}`, "-config", `${name}.cfg`, "FlowSession.tla"], { cwd: work, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -49,6 +49,10 @@ const cases = [
   ["cooldown-in-memory", "NoClickWhileCooling"],
   ["no-price-check", "NoClickAbovePrice"],
   ["any-new-file", "OwnFilesOnly"],
+  ["no-attachment-check", "OwnImagesOnly"],
+  ["no-rights-check", "NoUploadWithoutRights"],
+  ["expiry-keeps-rights", "NoUploadWithoutRights"],
+  ["disconnect-forgets-cooldown", "NoClickWhileCooling"],
   ["trust-gallery", "CompletedIsInGallery"],
   ["forget-saved", "DeliveredIsNotFailed"],
   ["check-again-stays-failed", "DeliveredIsNotFailed"],

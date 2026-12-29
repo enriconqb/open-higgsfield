@@ -9,6 +9,13 @@
    - Playwright's browser ends with the server.
    - The price does not change in the moment between its check and the press.
    - Google's refusal ends no later than Vicend's cooldown.
+   - Disconnect does not arrive between the last look and the press.
+   - Google's refusal is known to Vicend as soon as Google decides it.
+   - Flow shows the image Vicend picked by its unique file name. Vicend checks
+     the name and the number of images, not the picture in each slot.
+   - The note, the "completed" row and the deletion on Disconnect are written.
+     A failed write is only logged.
+   - A batch counts as one result. After the last try, part of it is enough.
    - The studio is opened again after a crash (Poll). *)
 
 EXTENDS Integers, FiniteSets
@@ -23,6 +30,8 @@ VARIABLES
   asked,     \* the person pressed Disconnect and it still waits in the queue
   cooling,   \* Google refuses runs as unusual activity
   known,     \* Vicend remembers that
+  rights,    \* the file that says the person confirmed Google's image rights
+  agreed,    \* history: they did so for the account connected now
   priceUp,   \* Flow now asks more than the button showed
   status,    \* api_jobs row: "new" means Generate was not pressed in the studio
   active,    \* runs this server process still follows
@@ -35,13 +44,14 @@ VARIABLES
   bad,       \* history: promises broken
   refused    \* history: jobs Flow said no to
 
-vars == <<up, win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
-world == <<up, win, linked, asked, priceUp>>
+vars == <<rights, agreed, up, win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
+world == <<up, win, linked, asked, priceUp, rights, agreed>>
 
 None == "none"
 Terminal == {"completed", "failed"}
 
 Init ==
+  /\ rights = FALSE /\ agreed = FALSE
   /\ up = TRUE /\ win = FALSE /\ holder = None /\ linked = FALSE /\ asked = FALSE
   /\ cooling = FALSE /\ known = FALSE /\ priceUp = FALSE /\ bad = {} /\ refused = {}
   /\ status = [j \in Jobs |-> "new"]
@@ -59,15 +69,21 @@ End(j, s) ==
 
 OpenLogin ==
   /\ up /\ ~win /\ ~linked /\ holder = None /\ win' = TRUE
-  /\ UNCHANGED <<up, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
+  /\ UNCHANGED <<up, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused, rights, agreed>>
 
 CloseLogin ==
   /\ win /\ win' = FALSE /\ \E s \in BOOLEAN : linked' = s
-  /\ UNCHANGED <<up, holder, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
+  /\ UNCHANGED <<up, holder, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused, rights, agreed>>
 
-(* submitFlowGeneration: the row is written before the run is followed. *)
+AgreeRights ==
+  /\ up /\ linked /\ ~asked /\ ~rights /\ rights' = TRUE /\ agreed' = TRUE
+  /\ UNCHANGED <<up, win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
+
+(* submitFlowGeneration: the row is written before the run is followed. Every run
+   here carries images, the case with the most promises. *)
 Submit(j) ==
   /\ up /\ linked /\ ~known /\ ~priceUp /\ status[j] = "new"
+  /\ rights
   /\ status' = [status EXCEPT ![j] = "queued"]
   /\ active' = active \cup {j}
   /\ step' = [step EXCEPT ![j] = "waiting"]
@@ -78,21 +94,34 @@ Open(j) ==
   /\ up /\ step[j] = "waiting"
   /\ (Break = "no-queue" \/ holder = None)
   /\ IF linked /\ ~win /\ (~asked \/ Break = "ignore-disconnect") /\ (Break = "no-cooldown" \/ ~known)
+        /\ (rights \/ Break = "no-rights-check")
      THEN /\ holder' = j /\ step' = [step EXCEPT ![j] = "open"]
           /\ bad' = IF holder # None THEN bad \cup {"two browsers"} ELSE bad
           /\ UNCHANGED <<status, active>>
      ELSE End(j, "failed") /\ UNCHANGED <<holder, bad>>
   /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, refused>>
 
-(* Flow's price against the button's price, then the row, then the last look
+(* attach() uploads the images and puts them in their slots. Flow may lose one or
+   show another picture of the project. A run goes on only with exactly its own. *)
+Attach(j) ==
+  /\ up /\ step[j] = "open"
+  /\ bad' = IF agreed THEN bad ELSE bad \cup {"no rights"}
+  /\ \/ step' = [step EXCEPT ![j] = "attached"] /\ UNCHANGED <<status, active, holder>>
+     \/ step' = [step EXCEPT ![j] = "mixed"] /\ UNCHANGED <<status, active, holder>>
+     \/ End(j, "failed") /\ holder' = None
+  /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, refused>>
+
+(* The images in the prompt box against the order, Flow's price against the button's price, then the row, then the last look
    at Disconnect. The press follows at once. *)
 CheckPrice(j) ==
-  /\ up /\ step[j] = "open"
-  /\ IF (priceUp /\ Break # "no-price-check") \/ (asked /\ Break # "ignore-disconnect")
-     THEN End(j, "failed") /\ holder' = None
+  /\ up /\ step[j] \in {"attached", "mixed"}
+  /\ IF (step[j] = "mixed" /\ Break # "no-attachment-check")
+        \/ (priceUp /\ Break # "no-price-check") \/ (asked /\ Break # "ignore-disconnect")
+     THEN End(j, "failed") /\ holder' = None /\ UNCHANGED bad
      ELSE /\ status' = [status EXCEPT ![j] = "submitting"]
           /\ step' = [step EXCEPT ![j] = "ready"] /\ UNCHANGED <<active, holder>>
-  /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, bad, refused>>
+          /\ bad' = IF step[j] = "mixed" THEN bad \cup {"wrong image"} ELSE bad
+  /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, refused>>
 
 (* Flow answers the press with the ids of what it will make. *)
 Accept(j) ==
@@ -112,7 +141,7 @@ Click(j) ==
 
 (* Flow says no, before or after it names the files. Nothing will be made. *)
 Refused(j) ==
-  /\ up /\ step[j] \in {"pressed", "clicked"} /\ ~made[j]
+  /\ up /\ step[j] \in {"pressed", "clicked", "looking"} /\ ~made[j]
   /\ End(j, "failed") /\ holder' = None
   /\ sent' = [sent EXCEPT ![j] = FALSE] /\ refused' = refused \cup {j}
   /\ \E c \in BOOLEAN : cooling' = (cooling \/ c) /\ known' = (known \/ c)
@@ -202,21 +231,28 @@ Poll(j) ==
 
 (* Never between the last look and the press: those are one step in the code. *)
 AskDisconnect ==
-  /\ up /\ linked /\ ~asked /\ \A j \in Jobs : step[j] # "ready"
+  /\ up /\ (linked \/ win) /\ ~asked /\ \A j \in Jobs : step[j] # "ready"
   /\ asked' = TRUE
-  /\ UNCHANGED <<up, win, holder, linked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
+  /\ UNCHANGED <<up, win, holder, linked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused, rights, agreed>>
 
 (* It waits in the same queue, so a run already sent finishes first. *)
 Disconnect ==
   /\ up /\ asked /\ (Break = "no-lock" \/ holder = None)
   /\ bad' = IF holder # None THEN bad \cup {"two browsers"} ELSE bad
-  /\ linked' = FALSE /\ win' = FALSE /\ asked' = FALSE
-  /\ UNCHANGED <<up, holder, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, refused>>
+  /\ linked' = FALSE /\ win' = FALSE /\ asked' = FALSE /\ rights' = FALSE /\ agreed' = FALSE
+  /\ known' = (known /\ Break # "disconnect-forgets-cooldown")
+  /\ UNCHANGED <<up, holder, cooling, priceUp, status, active, step, clicks, made, sent, saved, gallery, refused>>
+
+(* Google ended the session. Vicend notices when it next opens the browser. *)
+SignedOut ==
+  /\ up /\ linked /\ holder = None
+  /\ linked' = FALSE /\ agreed' = FALSE /\ rights' = (rights /\ Break = "expiry-keeps-rights")
+  /\ UNCHANGED <<up, win, holder, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 PriceRises ==
   /\ ~priceUp /\ \A j \in Jobs : step[j] # "ready"
   /\ priceUp' = TRUE
-  /\ UNCHANGED <<up, win, holder, linked, asked, cooling, known, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
+  /\ UNCHANGED <<up, win, holder, linked, asked, cooling, known, status, active, step, clicks, made, sent, saved, gallery, bad, refused, rights, agreed>>
 
 CoolingEnds ==
   /\ cooling /\ cooling' = FALSE /\ known' = FALSE
@@ -239,18 +275,18 @@ Crash ==
   /\ up /\ up' = FALSE /\ holder' = None /\ active' = {} /\ asked' = FALSE
   /\ known' = (known /\ Break # "cooldown-in-memory")
   /\ step' = [j \in Jobs |-> "idle"]
-  /\ UNCHANGED <<win, linked, cooling, priceUp, status, clicks, made, sent, saved, gallery, bad, refused>>
+  /\ UNCHANGED <<win, linked, cooling, priceUp, status, clicks, made, sent, saved, gallery, bad, refused, rights, agreed>>
 
 Restart ==
   /\ ~up /\ up' = TRUE
-  /\ UNCHANGED <<win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
+  /\ UNCHANGED <<win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused, rights, agreed>>
 
 Advance(j) ==
-  Open(j) \/ CheckPrice(j) \/ Click(j) \/ Accept(j) \/ Refused(j) \/ Lose(j) \/ OpenFetch(j) \/ Fetch(j)
+  Open(j) \/ Attach(j) \/ CheckPrice(j) \/ Click(j) \/ Accept(j) \/ Refused(j) \/ Lose(j) \/ OpenFetch(j) \/ Fetch(j)
   \/ GiveUp(j) \/ Collect(j) \/ WriteGallery(j) \/ Complete(j) \/ Poll(j)
 
 Next ==
-  \/ OpenLogin \/ CloseLogin \/ AskDisconnect \/ Disconnect
+  \/ OpenLogin \/ CloseLogin \/ AgreeRights \/ SignedOut \/ AskDisconnect \/ Disconnect
   \/ PriceRises \/ CoolingEnds \/ Crash \/ Restart \/ StartRefresh \/ EndRefresh
   \/ \E j \in Jobs : Submit(j) \/ Render(j) \/ CheckAgain(j) \/ Advance(j)
 
@@ -267,6 +303,8 @@ AtMostOneClick == \A j \in Jobs : clicks[j] <= 1
 NoClickAfterDisconnect == "unlinked" \notin bad
 NoClickWhileCooling == "cooling" \notin bad
 NoClickAbovePrice == "price" \notin bad
+OwnImagesOnly == "wrong image" \notin bad
+NoUploadWithoutRights == "no rights" \notin bad
 OwnFilesOnly == "wrong file" \notin bad
 CompletedIsInGallery == \A j \in Jobs : status[j] = "completed" => gallery[j]
 DeliveredIsNotFailed == \A j \in Jobs : gallery[j] /\ j \notin active => status[j] # "failed"

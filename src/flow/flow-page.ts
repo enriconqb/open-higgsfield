@@ -1,6 +1,6 @@
 import type { Locator, Page, Request, Response } from "playwright-core";
 
-import { flowCreditKey, flowModelId } from "@/generation/catalog/flow";
+import { flowCreditKey, flowModelId, flowRoles } from "@/generation/catalog/flow";
 import type { ModelEntry, SettingField } from "@/generation/catalog/types";
 
 import type { FlowAccount, FlowBalance } from "./connect-types";
@@ -194,11 +194,12 @@ async function readModel(page: Page, surface: "image" | "video", label: string):
     await length.fill("0");
     settings.duration = { type: "range", min: await shownSeconds(page), max, default: chosen };
   }
+  const id = flowModelId(label);
   return {
-    id: flowModelId(label),
+    id,
     surface,
     label,
-    roles: {},
+    roles: flowRoles(id, surface),
     settings,
     flowCredits: await readPrices(page, settings),
   };
@@ -292,6 +293,9 @@ function creditCount(text: string): number {
   return Number(digits);
 }
 
+const UPLOAD_TIMEOUT_MS = 60_000;
+/** With the render limit this stays inside the browser limit in connection.ts. */
+const ATTACH_TIMEOUT_MS = 5 * 60_000;
 const RESULT_TIMEOUT_MS = { image: 4 * 60_000, video: 12 * 60_000 };
 /** Google image server suffixes for the original file. Without 15, a smaller copy is sent once Google has made one. */
 const IMAGE_FILE = "=s0";
@@ -311,12 +315,24 @@ export class FlowGoneError extends Error {}
 /** Vicend stopped before pressing Generate. The message is for the person. */
 export class FlowNotSubmittedError extends Error {}
 
+/** An image to upload. The name must be unique, because Flow lists uploads by it. */
+export type FlowAttachment = {
+  role: "start" | "end" | "reference";
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+};
+
 export type FlowOrder = {
   model: ModelEntry;
   /** Every setting the model declares, already checked against it. */
   settings: Record<string, unknown>;
   prompt: string;
+  /** Frames or references, never both, in the order they should appear. */
+  attachments: FlowAttachment[];
   maxCredits: number;
+  /** The person asked to disconnect, so no more of their images go out. */
+  leaving: () => boolean;
   beforeSubmit: () => Promise<void>;
   /** Flow named what it will make. From here on the files can be fetched without another press. */
   onSent: (sent: FlowSent) => void;
@@ -341,6 +357,7 @@ export async function generateInFlow(page: Page, order: FlowOrder): Promise<Flow
   if (!(await openLatestProject(page))) {
     throw new FlowNotSubmittedError("Create a project in Google Flow first.");
   }
+  const before = watchMedia(page, projectOf(page));
   const restore = await openComposer(page);
   let restoring: Promise<void> | null = null;
   try {
@@ -350,6 +367,14 @@ export async function generateInFlow(page: Page, order: FlowOrder): Promise<Flow
       .getByRole("textbox", { name: "What do you want to create?" })
       .fill(order.prompt);
     await applySettings(page, order);
+    if (order.attachments.length) {
+      await page.keyboard.press("Escape");
+      await attach(page, order);
+      await button(page, "Settings trigger").click();
+    }
+    if ((await heldImages(page).count()) !== order.attachments.length) {
+      throw new FlowNotSubmittedError("Google Flow shows other images in its prompt box. Nothing was sent.");
+    }
     /* Read last, so the price has little time to change before the press. */
     const price = await shownPrice(page);
     if (price > order.maxCredits) {
@@ -358,7 +383,7 @@ export async function generateInFlow(page: Page, order: FlowOrder): Promise<Flow
       );
     }
     await page.keyboard.press("Escape");
-    const results = await submit(page, order);
+    const results = await submit(page, order, before);
     /* Rendering takes longer than this, so it costs no time. */
     const settingsBack = restore();
     restoring = settingsBack;
@@ -405,10 +430,55 @@ export async function collectInFlow(
   }
 }
 
-async function applySettings(page: Page, { model, settings }: FlowOrder): Promise<void> {
+const SLOT_BUTTONS = { start: "Start", end: "End", reference: "Add ingredients to the prompt box" };
+
+const heldImages = (page: Page) =>
+  page.locator("flow-prompt-box").getByRole("button", { name: /^(Image ingredient|Ingredient)$/ });
+
+/** Uploads each image and puts it in its slot. Nothing is sent when one of them does not get there. */
+async function attach(page: Page, { attachments, leaving }: FlowOrder): Promise<void> {
+  const box = page.locator("flow-prompt-box");
+  const held = heldImages(page);
+  const agree = button(page, "I agree");
+  const deadline = Date.now() + ATTACH_TIMEOUT_MS;
+  try {
+    if ((await held.count()) > 0) throw new Error("The prompt box already holds attachments");
+    for (const [index, { role, ...file }] of attachments.entries()) {
+      if (leaving()) throw new FlowNotSubmittedError("Google Flow is being disconnected. Nothing was sent.");
+      if (Date.now() > deadline) throw new Error("The uploads took too long");
+      await box.getByRole("button", { name: SLOT_BUTTONS[role], exact: true }).click();
+      const chooser = page.waitForEvent("filechooser");
+      await button(page, "Upload media").click();
+      await (await chooser).setFiles(file);
+      const uploaded = page.getByRole("option").filter({ hasText: file.name });
+      await agree.or(uploaded).first().waitFor({ timeout: UPLOAD_TIMEOUT_MS });
+      /* Google's question about image rights. The person answered it in Vicend. */
+      if (await agree.isVisible()) await agree.click();
+      await uploaded.waitFor({ timeout: UPLOAD_TIMEOUT_MS });
+      await uploaded.locator("mat-spinner").waitFor({ state: "detached", timeout: UPLOAD_TIMEOUT_MS });
+      await uploaded.click();
+      await page.getByRole("img", { name: `Preview of ${file.name}`, exact: true }).waitFor();
+      const add = button(page, "Add to prompt");
+      await add.click();
+      await add.waitFor({ state: "hidden" });
+      await held.nth(index).waitFor();
+    }
+  } catch (caught) {
+    console.error("[flow] image not attached", caught instanceof Error ? caught.message : caught);
+    /* An open picker covers the controls that put the settings back. */
+    await page.keyboard.press("Escape").catch(() => undefined);
+    if (caught instanceof FlowNotSubmittedError) throw caught;
+    throw new FlowNotSubmittedError("Google Flow did not take an attached image. Nothing was sent.");
+  }
+}
+
+async function applySettings(page: Page, { model, settings, attachments }: FlowOrder): Promise<void> {
   await button(page, "Settings trigger").click();
   await radio(page, model.surface === "video" ? SURFACE_TABS.video : SURFACE_TABS.image).click();
-  if (model.surface === "video") await radio(page, "Ingredients").click();
+  if (model.surface === "video") {
+    const frames = attachments.some((one) => one.role !== "reference");
+    await radio(page, frames ? "Frames" : "Ingredients").click();
+  }
   await selectModel(page, model.label);
   const ratio = String(settings.aspectRatio);
   const aspectMenu = button(page, /^Aspect ratio: /);
@@ -431,11 +501,12 @@ async function applySettings(page: Page, { model, settings }: FlowOrder): Promis
 async function submit(
   page: Page,
   order: FlowOrder,
+  before: ReadonlyMap<string, PressMedia>,
 ): Promise<(accepted: (sent: FlowSent) => void) => Promise<{ urls: string[]; refusal: string | null }>> {
   const generate = button(page, "Start generation");
   await generate.and(page.locator(":enabled")).waitFor();
   await order.beforeSubmit();
-  const press = followPress(page, order.prompt);
+  const press = followPress(page, order.prompt, new Set(before.keys()));
   await generate.click();
   const deadline = Date.now() + RESULT_TIMEOUT_MS[order.model.surface === "video" ? "video" : "image"];
   return async (accepted) => {
@@ -465,11 +536,15 @@ type PressMedia = { url: string | null; refusal: string | null };
  * request that carries the prompt names the media it will make, so an older file, or
  * one from another run in the same project, is never taken for this one.
  */
+const projectOf = (page: Page) => /\/project\/([^/?]+)/.exec(page.url())?.[1] ?? "";
+
 function followPress(
   page: Page,
   prompt: string,
+  /** Media the project already had, such as the uploaded images. They are never a result. */
+  known: ReadonlySet<string>,
 ): { media: () => PressMedia[]; sent: () => FlowSent; refusal: () => string | null } {
-  const project = /\/project\/([^/?]+)/.exec(page.url())?.[1] ?? "";
+  const project = projectOf(page);
   const ids = new Set<string>();
   let refusal: string | null = null;
   /* Requests sent before the press cannot be its own, even when they answer later. */
@@ -477,7 +552,7 @@ function followPress(
   page.on("request", (request) => sent.add(request));
   const seen = watchMedia(page, project, (request, body, found) => {
     if (!sent.has(request) || !carriesPrompt(request, prompt)) return;
-    for (const id of found.keys()) ids.add(id);
+    for (const id of found.keys()) if (!known.has(id)) ids.add(id);
     if (found.size === 0) refusal ??= refusalIn(body);
   });
   return {

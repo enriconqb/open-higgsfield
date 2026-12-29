@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { requireApiContext } from "@/auth/api-auth";
+import { isFlowRequest } from "@/flow/generate";
 import { parseJobResult } from "@/generation/api-jobs";
 import { toAuthorizationHeader } from "@/generation/credentials";
 import { openRouterBaseUrl } from "@/generation/platform";
@@ -26,7 +27,7 @@ export async function GET(request: Request, segment: Segment): Promise<Response>
     const url = parseJobResult(refreshed.result).video?.url;
     if (url && /^https:\/\//i.test(url)) return NextResponse.redirect(url, 302);
 
-    if (context.credentials.provider !== "openrouter") {
+    if (context.credentials.provider !== "openrouter" || isFlowRequest(refreshed.request_id)) {
       return jsonError(404, "No streamable media for this job");
     }
     const index = Number(new URL(request.url).searchParams.get("index") ?? "0");

@@ -1,4 +1,4 @@
-import { getModel } from "./catalog";
+import { attachedItems, attachedMentions, getModel, inAttachmentMode } from "./catalog";
 import type { GenerationPlane, MediaItem } from "./catalog/types";
 import { resolvePromptMentions } from "./mentions";
 import { useActive } from "./stores/active";
@@ -6,16 +6,16 @@ import { storesFor } from "./stores/for-surface";
 import { useSettings } from "./stores/settings";
 
 export function assemblePlane(): GenerationPlane {
-  const { model: modelId, surface } = useActive.getState();
-  const model = getModel(modelId);
+  const { model: modelId, surface, attachmentMode } = useActive.getState();
+  const model = inAttachmentMode(getModel(modelId), attachmentMode);
   const { prompt: promptStore, media: mediaStore } = storesFor(surface);
   const prompt = promptStore.getState();
-  const items = mediaStore.getState().items;
+  const items = attachedItems(model, mediaStore.getState().items);
   const media: GenerationPlane["media"] = {};
   for (const item of items) pushMedia(media, model.roles, item);
   const resolved = resolvePromptMentions({
     text: prompt.text,
-    catalog: prompt.mentions ?? [],
+    catalog: attachedMentions(model, prompt.mentions ?? [], items),
     roles: model.roles,
     existing: items,
   });

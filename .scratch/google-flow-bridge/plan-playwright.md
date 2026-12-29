@@ -93,20 +93,32 @@ Tambah sumber **Google Flow** di picker, sesuai spec. `pnpm verify:studio` harus
 
 Sisa kredit tampil di bilah atas, di antara kunci atau saldo tim dan nama akun. Angkanya dibaca setelah Flow menerima generate, dan lagi saat studio dibuka jika umurnya lebih dari 5 menit. Tab kedua untuk membacanya baru dibuka setelah setelan Flow dikembalikan. Jika lebih awal, setelan user tertimpa.
 
+### 6. Lampiran gambar
+
+- Untuk video, panel **+** meminta mode dulu: **Frames** (Start dan End) atau **References**. Hanya gambar pada mode terpilih yang dikirim. Gambar mode lain tetap disimpan. Model gambar langsung memakai referensi.
+- End tanpa Start mematikan Generate, sama seperti di Flow.
+- Batas referensi: Nano Banana 3 14, model gambar lain 10, Omni 10, Veo 3. Google hanya menyebut angka 14 (support.google.com/flow/answer/16729550). Angka lain berasal dari dokumentasi useapi.net.
+- Pertanyaan Google tentang hak atas gambar ditanyakan sekali di Vicend. Jawabannya berlaku untuk akun yang sedang tersambung, dan hilang saat Disconnect atau sesi Google berakhir.
+- Gambar diunggah dengan nama unik, dipilih lewat nama itu, dan jumlahnya dihitung sebelum Generate. Gambar yang diunggah tetap ada di project Flow milik user.
+
+**Hasil 29 Desember 2026:** Nano Banana 3 dengan 14 referensi dan Nano Banana 2.1 dengan 10 referensi, 0 kredit, semua gambar muncul di hasil. Omni 1.2 Flash 360p 3 detik dengan Start dan End, lalu dengan 2 referensi, masing-masing 3 kredit. Belum diuji: Veo dengan lampiran, Nano Banana 2 Lite dengan 10 referensi, Omni dengan 10 referensi.
+
 Server produksi tetap menunggu spike di `issues/02-login-spike-server.md`.
 
 ## Verifikasi
 
-**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 406.536 keadaan berbeda. Jaminan bahwa setiap job berakhir lolos untuk 2 job dan 15.544 keadaan. Begitu juga jaminan bahwa hasil yang sudah diberi id oleh Flow sampai ke galeri, kecuali Flow menolak atau pengguna memutus sambungan. Keduanya menganggap server pada akhirnya tetap hidup; yang kedua juga menganggap pengguna menekan Check again dan unduhan akhirnya berhasil.
+**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 751.588 keadaan berbeda. Jaminan bahwa setiap job berakhir lolos untuk 2 job dan 28.540 keadaan. Begitu juga jaminan bahwa hasil yang sudah diberi id oleh Flow sampai ke galeri, kecuali Flow menolak atau pengguna memutus sambungan. Hasil satu batch dihitung sebagai satu. Keduanya menganggap server pada akhirnya tetap hidup; yang kedua juga menganggap pengguna menekan Check again Google selesai membuat hasilnya, dan unduhan akhirnya berhasil.
 
 | Janji | Penjaga yang jika dihapus membuat pemeriksaan gagal |
 | --- | --- |
 | Profil tidak pernah dibuka dua browser | Satu antrean per user, termasuk untuk Disconnect |
 | Generate ditekan paling banyak sekali per job | Job yang terputus ditutup, tidak dikirim ulang |
 | Tidak ada generate setelah user meminta Disconnect | Permintaan dicatat dan diperiksa tepat sebelum menekan |
-| Tidak ada generate saat Flow sedang menolak | Jeda disimpan di disk |
+| Tidak ada generate saat Flow sedang menolak | Jeda disimpan di disk, juga setelah Disconnect |
 | Tidak ada generate di atas harga pada tombol | Harga Flow dibandingkan tepat sebelum menekan |
 | Hasil selalu milik job itu sendiri | ID media dari balasan Flow |
+| Hanya gambar milik job itu yang ikut terkirim | Isi kotak prompt diperiksa sebelum menekan |
+| Tidak ada unggahan tanpa persetujuan hak gambar dari pemilik akun itu | Persetujuan diperiksa sebelum unggah dan dihapus saat sesi berakhir |
 | "completed" berarti ada di galeri | Galeri dibaca ulang sebelum status ditulis |
 | Hasil yang sudah tersimpan tidak ditandai gagal | Berkas dicatat di job sebelum masuk galeri |
 | Setiap job berakhir | Job yang tidak diikuti ditutup saat studio dibuka |

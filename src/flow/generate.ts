@@ -6,20 +6,21 @@ import type { Page } from "playwright-core";
 import { createApiJob, findApiJob, parseJobResult, TERMINAL_JOB_STATUSES, updateApiJob } from "@/generation/api-jobs";
 import type { ApiJobResult, ApiJobRow } from "@/generation/api-jobs";
 import { ensureArchivedUrl, uploadPublicPath } from "@/generation/archive-media";
-import { flowCreditsFor, parseSettings } from "@/generation/catalog";
-import type { GenerationPlane } from "@/generation/catalog";
+import { flowAttachmentProblem, flowCreditsFor, parseSettings } from "@/generation/catalog";
+import type { GenerationPlane, MediaItem } from "@/generation/catalog";
 import { mirrorStudioJobToGallery, settleGalleryRun } from "@/generation/gallery";
-import { sniffImageMime, uploadIdFrom } from "@/generation/local-upload";
+import { sniffImageMime, storedImage, uploadIdFrom } from "@/generation/local-upload";
 import type { GenerationStatus, QueuedGeneration, StatusResult } from "@/generation/platform";
 import { ActionError } from "@/lib/action-result";
 
-import { doubtFlowBalance, flowUserFile, keepFlowBalance, readFlowConnection, withFlowPage } from "./connection";
+import { doubtFlowBalance, flowUserFile, hasImageRights, keepFlowBalance, readFlowConnection, withFlowPage } from "./connection";
 import {
   collectInFlow,
   FlowGoneError,
   FlowNotSubmittedError,
   FlowRefusedError,
   generateInFlow,
+  type FlowAttachment,
   type FlowDelivery,
   type FlowOrder,
   type FlowSent,
@@ -27,10 +28,13 @@ import {
 
 const REQUEST_PREFIX = "flow-";
 const PROMPT_MAX = 4000;
+/** The most Playwright hands to a file chooser from memory. */
+const IMAGE_MAX_BYTES = 50 * 1024 * 1024;
 /** Google lifts an "unusual activity" refusal after 30 minutes to a few hours. More presses extend it. */
 const COOLDOWN_MS = 30 * 60_000;
 const COOLING = "Google Flow refused a run as unusual activity. Vicend waits 30 minutes before it sends another.";
 const LEFT = "Google Flow is not connected. Nothing was sent.";
+const NO_RIGHTS = "Confirm your rights to the attached images first. Nothing was sent.";
 const UNUSUAL = "UNUSUAL_ACTIVITY";
 const UNFETCHED =
   "Google Flow took this run, but Vicend could not download the result. Press Check again on the Google Flow page to fetch it. That costs no credits.";
@@ -58,6 +62,27 @@ async function startCooling(userId: number): Promise<void> {
   await writeFile(flowUserFile(userId, "cooling-until"), String(until), "utf8").catch(() => undefined);
 }
 
+/** The list Flow gets, start frame first. The slot decides the role, not what the item says about itself. */
+function attachmentsIn(plane: GenerationPlane): MediaItem[] {
+  return (["start", "end", "reference", "video", "audio"] as const).flatMap((role) =>
+    (plane.media[role] ?? []).map((item) => ({ ...item, role })),
+  );
+}
+
+async function readAttachments(items: MediaItem[]): Promise<FlowAttachment[]> {
+  /* Flow lists uploads by file name, so a name of its own finds the right one again. */
+  const mark = randomUUID().slice(0, 8);
+  return Promise.all(
+    items.map(async ({ role, url }, index) => {
+      const { bytes, mime } = await storedImage(url);
+      if (bytes.byteLength > IMAGE_MAX_BYTES) throw new Error("Google Flow images stop at 50 MB here. Use a smaller file.");
+      return { role: role as FlowAttachment["role"], name: `vicend-${mark}-${index + 1}.${mime.slice("image/".length)}`, mimeType: mime, buffer: bytes };
+    }),
+  ).catch((caught) => {
+    throw new ActionError(messageOf(caught));
+  });
+}
+
 export function isFlowRequest(requestId: string): boolean {
   return requestId.startsWith(REQUEST_PREFIX);
 }
@@ -77,6 +102,13 @@ export async function submitFlowGeneration(
   if (!prompt) throw new ActionError("Write a prompt first");
   if (prompt.length > PROMPT_MAX) throw new ActionError(`Google Flow prompts stop at ${PROMPT_MAX} characters`);
   if (await isCooling(userId)) throw new ActionError(COOLING);
+  const items = attachmentsIn(plane);
+  const problem = flowAttachmentProblem(model, items);
+  if (problem) throw new ActionError(problem);
+  const attachments = await readAttachments(items);
+  if (attachments.length && !(await hasImageRights(userId))) {
+    throw new ActionError(NO_RIGHTS);
+  }
   const settings = parseSettings(model, plane.settings);
   const maxCredits = flowCreditsFor(model, settings);
   if (maxCredits === null) throw new ActionError("Google Flow did not show a price for these settings");
@@ -98,7 +130,7 @@ export async function submitFlowGeneration(
     teamId,
   });
   runs.active.add(requestId);
-  void runJob(userId, requestId, { model, settings, prompt, maxCredits })
+  void runJob(userId, requestId, { model, settings, prompt, maxCredits, attachments })
     .catch((caught) => console.error("[flow] run could not be closed", { requestId, caught }))
     .finally(() => runs.active.delete(requestId));
   return { requestId, status: "queued", statusUrl: "", cancelUrl: "" };
@@ -135,16 +167,19 @@ function statusOf(job: ApiJobRow): GenerationStatus {
   };
 }
 
-async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, "beforeSubmit" | "onSent" | "onAccepted">): Promise<void> {
+async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, "leaving" | "beforeSubmit" | "onSent" | "onAccepted">): Promise<void> {
   let submitted = false;
   try {
     const press = () => withFlowPage(userId, async (page, leaving) => {
       if (await isCooling(userId)) throw new FlowNotSubmittedError(COOLING);
+      /* Another account may have been connected while this run waited. */
+      if (order.attachments.length && !(await hasImageRights(userId))) throw new FlowNotSubmittedError(NO_RIGHTS);
       let balance: Promise<void> | null = null;
       let keeping: Promise<void> | null = null;
       try {
         return await generateInFlow(page, {
           ...order,
+          leaving,
           beforeSubmit: async () => {
             /* Deleting a user deletes their rows. */
             if (!(await findApiJob(requestId))) throw new FlowNotSubmittedError("The run was deleted.");

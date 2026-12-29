@@ -138,5 +138,16 @@ export function getModel(id: string): ModelEntry {
 }
 
 export type { GenerationPlane, MediaItem, MediaRole, ModelEntry, PlatformPaths, Surface } from "./types";
-export { flowCreditsFor, installFlowModels, isFlowModel } from "./flow";
+export {
+  attachedItems,
+  attachedMentions,
+  attachmentModeOf,
+  flowAttachmentProblem,
+  flowCreditsFor,
+  hasAttachmentModes,
+  inAttachmentMode,
+  installFlowModels,
+  isFlowModel,
+  type AttachmentMode,
+} from "./flow";
 export { parseSettings };

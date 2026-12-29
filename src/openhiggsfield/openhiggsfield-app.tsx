@@ -13,7 +13,19 @@ import { rehostDataMedia } from "@/generation/upload";
 import { MissingCredentialsError } from "@/generation/credentials";
 import type { KeyProvider } from "@/generation/credentials";
 import { snapSettings } from "@/generation/capabilities";
-import { flowCreditsFor, getModel, installFlowModels, isFlowModel, modelsFor, parseSettings } from "@/generation/catalog";
+import {
+  attachedItems,
+  attachedMentions,
+  attachmentModeOf,
+  flowCreditsFor,
+  getModel,
+  hasAttachmentModes,
+  inAttachmentMode,
+  installFlowModels,
+  isFlowModel,
+  modelsFor,
+  parseSettings,
+} from "@/generation/catalog";
 import { readMyFlowConnection } from "@/flow/actions";
 import { installRoster } from "@/generation/catalog/roster";
 import { loadModelRoster } from "@/generation/roster-actions";
@@ -262,6 +274,7 @@ export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: stri
   const setModel = useActive((state) => state.setModel);
   const flowWanted = useActive((state) => state.flow);
   const setFlow = useActive((state) => state.setFlow);
+  const setAttachmentMode = useActive((state) => state.setAttachmentMode);
   /* Null until the Google Flow account is read, empty when it is not usable. */
   const [flowModels, setFlowModels] = useState<readonly ModelEntry[] | null>(null);
   const [flowCredits, setFlowCredits] = useState<number | null>(null);
@@ -761,18 +774,18 @@ function persistLocal(records: RunRecord[]) {
       setError("Models are still loading. Try again in a moment.");
       return;
     }
-    const surfaceNow = useActive.getState().surface;
+    const { surface: surfaceNow, model: modelNow, attachmentMode } = useActive.getState();
+    const entryForMentions = inAttachmentMode(getModel(modelNow), attachmentMode);
     const { prompt: promptStore, media: mediaStore } = storesFor(surfaceNow);
-    const mediaItems = mediaStore.getState().items;
+    const mediaItems = attachedItems(entryForMentions, mediaStore.getState().items);
     const sourceBefore = promptStore.getState();
     const rebound = syncPromptMentions(sourceBefore.text, sourceBefore.mentions ?? [], mediaItems);
     if (rebound.text !== sourceBefore.text || !sameMentionList(sourceBefore.mentions ?? [], rebound.mentions)) {
       promptStore.getState().restore(rebound.text, rebound.mentions);
     }
-    const entryForMentions = getModel(useActive.getState().model);
     const preview = resolvePromptMentions({
       text: rebound.text,
-      catalog: rebound.mentions,
+      catalog: attachedMentions(entryForMentions, rebound.mentions, mediaItems),
       roles: entryForMentions.roles,
       existing: mediaItems,
     });
@@ -900,9 +913,12 @@ function persistLocal(records: RunRecord[]) {
         setModel(record.modelId);
         if (model.surface !== "audio") setFlow(isFlowModel(record.modelId));
         if (record.settings) setSettings(record.modelId, record.settings);
+        const mode = attachmentModeOf(record.media ?? []);
+        if (record.media?.length && hasAttachmentModes(model)) setAttachmentMode(mode);
+        const { roles } = inAttachmentMode(model, mode);
         storesFor(model.surface)
           .media.getState()
-          .replace(reuseAttachments(model.roles, record.media ?? [], record.mentions ?? []));
+          .replace(reuseAttachments(roles, record.media ?? [], record.mentions ?? []));
       }
       storesFor(record.surface)
         .prompt.getState()
@@ -911,7 +927,7 @@ function persistLocal(records: RunRecord[]) {
       setError(null);
       setFocusNonce((n) => n + 1);
     },
-    [setFlow, setModel, setSettings],
+    [setAttachmentMode, setFlow, setModel, setSettings],
   );
 
   const toggleFavorite = useCallback((record: RunRecord) => {

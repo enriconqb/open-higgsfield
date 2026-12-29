@@ -4696,7 +4696,8 @@ a.ohf-btn-solid {
 }
 
 .ohf-composer-note {
-  margin: 0 0 8px;
+  margin: 0;
+  padding: 10px 12px 0;
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--tx-2, rgba(242, 244, 243, 0.65));
