@@ -7491,3 +7491,65 @@ a.ohf-key-link {
   }
 }
 
+.ohf-flow-connect-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ohf-flow-connect-status {
+  margin: 0;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--tx2);
+}
+
+.ohf-flow-connect-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ohf-flow-connect-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--s1);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.ohf-flow-connect-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #fff;
+}
+
+.ohf-flow-connect-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--tx3);
+}
+
+@media (max-width: 720px) {
+  .ohf-flow-connect-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ohf-flow-connect-actions {
+    justify-content: flex-start;
+  }
+}
+

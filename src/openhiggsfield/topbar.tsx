@@ -275,6 +275,10 @@ export function Topbar({
                     <KeyIcon size={15} />
                     API tokens
                   </button>
+                  <Link href="/flow/connect" role="menuitem" className="ohf-user-item" onClick={() => setMenuOpen(false)}>
+                    <OpenOutIcon size={15} />
+                    Connect Google Flow
+                  </Link>
                   <Link href="/account" role="menuitem" className="ohf-user-item" onClick={() => setMenuOpen(false)}>
                     <LockIcon size={15} />
                     Change password

@@ -10,12 +10,14 @@ User Vicend yang sudah punya akun Google dan **Flow credits** tetap harus genera
 
 Vicend menjadi jembatan studio ke **Google Flow**. User login Vicend seperti sekarang, lalu **Connect Google Flow** dengan akun Google miliknya. Login Google terlihat di tampilan Hubungkan. Setelah terhubung, generate image dan video berjalan tersembunyi di browser pada server Vicend, satu profil per user. Hasil disalin ke galeri Vicend. **Flow credits** akun itu yang terpakai. User dapat beralih ke OpenRouter atau Higgsfield. Audio tetap OpenRouter.
 
+Uji pertama berjalan di `localhost:3000` pada PC Windows pengembang. Chrome Flow untuk tahap itu ada di PC yang sama. Produksi tetap memakai browser di server Vicend.
+
 ## SOP
 
 1. User login Vicend dengan username dan password.
 2. User membuka Hubungkan Google Flow dari studio atau halaman akun.
 3. Vicend membuka tampilan Hubungkan yang menampilkan browser login. User menyelesaikan Google dan 2FA di situ.
-4. Jika Google menolak login dari server, Vicend menampilkan error. Tidak ada fallback diam-diam ke endpoint privat atau akun lain.
+4. Jika Google menolak login, atau sematan Hubungkan gagal pada uji lokal, Vicend menampilkan error. Tidak ada fallback diam-diam ke jendela Chrome, endpoint privat, atau akun lain.
 5. Setelah berhasil, sesi **Google Flow** disimpan terenkripsi. Tampilan Hubungkan ditutup. User kembali ke studio.
 6. Vicend membaca sisa **Flow credits**, model yang akun itu boleh pakai, serta resolusi dan durasi yang diizinkan.
 7. User memilih sumber **Google Flow** di picker. Image dan video memakai **Flow path**. Tab Audio tampil; generate audio ditolak sampai user beralih ke OpenRouter, dengan pesan dan kontrol untuk beralih.
@@ -87,8 +89,9 @@ Vicend menjadi jembatan studio ke **Google Flow**. User login Vicend seperti sek
 ## Implementation Decisions
 
 - The Google path that spends **Flow credits** is a **Flow path**: Vicend operates the user's own **Google Flow** session in a controlled browser. Official Gemini API and Vertex AI are a different product and are out of this spec.
-- The browser runs on the Vicend server, one isolated profile per Vicend user. A local agent on the user's computer is not the v1 design. If Google blocks server login, the Connect view shows the error; the design does not silently change path.
-- Google login and 2FA happen in a visible Connect view inside Vicend. After the session is stored, generate is hidden. The user remains in the studio.
+- Production keeps the browser on the Vicend server, one isolated profile per Vicend user. If Google blocks server login, the Connect view shows the error; the design does not silently change path.
+- Local trial on `localhost:3000` uses Chrome on that same Windows PC, with one Chrome profile for the trial. Local generate stays unbuilt until the local login spike succeeds.
+- Google login and 2FA happen in a visible Connect view inside Vicend. On the local trial that view is embedded in the Vicend page. If the embed fails or Google refuses it, Vicend shows the error and stops. It does not open a desktop Chrome window as a silent fallback. After the session is stored, generate is hidden. The user remains in the studio.
 - The stored Flow session is encrypted at rest, bound to that Vicend user, and deleted on Disconnect or Vicend account deletion. Vicend logout does not delete it.
 - Generate, quote, catalog, and session control stay on the server. The studio browser does not call Google Flow, OpenRouter, or `/api/v1/videos` or `/api/v1/images`.
 - New Flow models are not hardcoded as a second list in the UI. The picker reads what the connected Flow session may use for image and video.
@@ -103,7 +106,7 @@ Vicend menjadi jembatan studio ke **Google Flow**. User login Vicend seperti sek
 ## Testing Decisions
 
 - Test external behaviour: connect, disconnect, picker source, credit display, blocked generate, queue, cancel, gallery tag, audio refusal, and API/MCP remaining on the platform-key path.
-- Do not treat a live Google login as a required unit test. A server-login spike is a human check on the real host.
+- Do not treat a live Google login as a required unit test. The local login spike is a human check on the Windows PC that serves `localhost:3000`. The server-login spike is a later human check on the host that will run Vicend in production.
 - Studio proof stays on the existing verify-studio gate for UI that does not spend Flow credits. A Flow generate that spends real credits is a human check, not an unattended verify run.
 - Prefer existing studio and generation seams: picker source, server generate, gallery, usage, account page.
 
@@ -123,14 +126,16 @@ Vicend menjadi jembatan studio ke **Google Flow**. User login Vicend seperti sek
 
 ## Roadmap
 
-1. **Spike login server.** On the real Vicend host, prove a person can complete Google login in the Connect view and open Flow. If Google refuses, stop and redesign the browser location before building generate.
-2. **Connect and session.** Connect Google Flow, encrypted session, Disconnect, logout keeps session, account delete removes session.
-3. **Read Flow state.** Remaining Flow credits, allowed models, resolutions, durations, refresh points.
-4. **Picker and composer.** Third source Google Flow, no OpenRouter key required, audio refusal and switch control, still-image references when the model supports them, estimated Flow credit cost.
-5. **Generate image and video.** Hidden run, per-user queue, parallel users, status, copy result to gallery, tag Flow.
-6. **Failure and cancel.** Insufficient credits, dead session, Flow refusal text, cancel queue and running job, no fallback.
-7. **Usage and share.** Record Flow credits, share and download from the Vicend copy.
-8. **Hold the line.** API and MCP stay off the Flow session. Higgsfield and OpenRouter keep working.
+1. **Spike login lokal.** On the Windows PC that serves `localhost:3000`, prove a person can complete Google login in the embedded Connect view and open Flow in that PC's Chrome. If Google refuses the embed, stop. Do not build local generate before this spike succeeds.
+2. **Connect and session, local.** Connect Google Flow on localhost, encrypted session, Disconnect, logout keeps session, account delete removes session.
+3. **Read Flow state, local.** Remaining Flow credits, allowed models, resolutions, durations, refresh points.
+4. **Picker and composer, local.** Third source Google Flow, no OpenRouter key required, audio refusal and switch control, still-image references when the model supports them, estimated Flow credit cost.
+5. **Generate image and video, local.** Hidden run on the local Chrome profile, status, copy result to gallery, tag Flow.
+6. **Failure and cancel, local.** Insufficient credits, dead session, Flow refusal text, cancel, no fallback.
+7. **Usage and share, local.** Record Flow credits, share and download from the Vicend copy.
+8. **Spike login server.** On the real Vicend host, prove a person can complete Google login and open Flow. If Google refuses, stop and redesign the browser location before building production generate.
+9. **Pindah ke server.** Move the Flow browser to the Vicend server, one profile per user, then repeat connect, generate, queue, and gallery on that host.
+10. **Hold the line.** API and MCP stay off the Flow session. Higgsfield and OpenRouter keep working.
 
 ## Further Notes
 
@@ -138,4 +143,4 @@ Google Flow has no official public API. Driving a signed-in Flow session can bre
 
 **Flow credits**, Vicend team credits, and OpenRouter cost are three different balances.
 
-A later implementation should not start until the login spike in roadmap step 1 succeeds on the host that will run Vicend.
+Local implementation should not start until the local login spike in roadmap step 1 succeeds. Production implementation should not start until the server login spike in roadmap step 8 succeeds on the host that will run Vicend.
