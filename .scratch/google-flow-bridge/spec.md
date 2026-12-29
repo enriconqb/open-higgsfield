@@ -90,8 +90,8 @@ Uji pertama berjalan di `localhost:3000` pada PC Windows pengembang. Chrome Flow
 
 - The Google path that spends **Flow credits** is a **Flow path**: Vicend operates the user's own **Google Flow** session in a controlled browser. Official Gemini API and Vertex AI are a different product and are out of this spec.
 - Production keeps the browser on the Vicend server, one isolated profile per Vicend user. If Google blocks server login, the Connect view shows the error; the design does not silently change path.
-- Local trial on `localhost:3000` uses Chrome on that same Windows PC, with one Chrome profile for the trial. Local generate stays unbuilt until the local login spike succeeds.
-- Google login and 2FA happen in a visible Connect view inside Vicend. On the local trial that view is embedded in the Vicend page. If the embed fails or Google refuses it, Vicend shows the error and stops. It does not open a desktop Chrome window as a silent fallback. After the session is stored, generate is hidden. The user remains in the studio.
+- Local trial on `localhost:3000` uses Chrome on that same Windows PC, with one browser profile per Vicend user. Local generate stays unbuilt until the local login spike succeeds.
+- Google login and 2FA happen in a visible Connect view inside Vicend. On the local trial Google refuses sign-in inside the embed, so the user presses a button that opens a normal Edge window, signs in there, and closes it. Vicend then checks the same profile with headless Edge and shows Connected. Vicend never opens that window on its own. See ADR-0002. After the session is stored, generate is hidden. The user remains in the studio.
 - The stored Flow session is encrypted at rest, bound to that Vicend user, and deleted on Disconnect or Vicend account deletion. Vicend logout does not delete it.
 - Generate, quote, catalog, and session control stay on the server. The studio browser does not call Google Flow, OpenRouter, or `/api/v1/videos` or `/api/v1/images`.
 - New Flow models are not hardcoded as a second list in the UI. The picker reads what the connected Flow session may use for image and video.
@@ -126,7 +126,7 @@ Uji pertama berjalan di `localhost:3000` pada PC Windows pengembang. Chrome Flow
 
 ## Roadmap
 
-1. **Spike login lokal.** On the Windows PC that serves `localhost:3000`, prove a person can complete Google login in the embedded Connect view and open Flow in that PC's Chrome. If Google refuses the embed, stop. Do not build local generate before this spike succeeds.
+1. **Spike login lokal.** On the Windows PC that serves `localhost:3000`, prove a person can complete Google login in the Edge window opened from the Connect view, and that Vicend can then open Flow signed in from the same profile. If Google refuses that window too, stop. Do not build local generate before this spike succeeds.
 2. **Connect and session, local.** Connect Google Flow on localhost, encrypted session, Disconnect, logout keeps session, account delete removes session.
 3. **Read Flow state, local.** Remaining Flow credits, allowed models, resolutions, durations, refresh points.
 4. **Picker and composer, local.** Third source Google Flow, no OpenRouter key required, audio refusal and switch control, still-image references when the model supports them, estimated Flow credit cost.

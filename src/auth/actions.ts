@@ -313,6 +313,8 @@ async function adminDeleteUserHandler(data: unknown): Promise<PublicUser[]> {
   }
   const ok = await deleteUser(id);
   if (!ok) throw new Error("Could not delete user");
+  const { disconnectFlow } = await import("@/flow/connection");
+  await disconnectFlow(id);
   return listUsers();
 }
 

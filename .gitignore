@@ -1,5 +1,6 @@
 node_modules
 /uploads/
+/.flow-profiles/
 .DS_Store
 .next
 out

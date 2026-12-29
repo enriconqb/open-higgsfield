@@ -2,67 +2,171 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { getAuthState } from "@/auth/actions";
-import { readFlowConnect, sendFlowConnectInput, startFlowConnect, stopFlowConnect } from "@/flow/actions";
-import type { FlowConnectInput, FlowConnectSnapshot } from "@/flow/connect-types";
-import { unwrap } from "@/lib/action-result";
+import {
+  checkMyFlowSession,
+  disconnectMyFlow,
+  openMyFlowLogin,
+  readMyFlowConnection,
+  readMyFlowImage,
+  startMyFlowImage,
+} from "@/flow/actions";
+import { withBasePath } from "@/base-path";
+import type { FlowAccount, FlowConnection, FlowConnectionPhase, FlowImageRun, FlowSurface } from "@/flow/connect-types";
+import { unwrap, type ActionResult } from "@/lib/action-result";
 
-const IDLE: FlowConnectSnapshot = {
-  phase: "idle",
-  error: null,
-  frameJpegBase64: null,
-  viewport: null,
+const STATUS: Record<FlowConnectionPhase, string> = {
+  not_connected: "Not connected.",
+  login_window: "Sign in to Google in the Edge window, then close that window.",
+  checking: "Reading your Google Flow account…",
+  connected: "Connected. Google Flow is signed in.",
+  failed: "Google Flow could not be read.",
 };
 
-function statusText(snapshot: FlowConnectSnapshot): string {
-  if (snapshot.phase === "starting") return "Starting Edge.";
-  if (snapshot.phase === "awaiting_login") {
-    return snapshot.frameJpegBase64
-      ? "Click the frame, then complete Google login."
-      : "Waiting for the Google Flow frame.";
+function creditText(credits: number): string {
+  return `${credits.toLocaleString("en-US")} ${credits === 1 ? "credit" : "credits"}`;
+}
+
+function SurfaceRow({ label, surface }: { label: string; surface: FlowSurface }) {
+  return (
+    <>
+      <dt>{label}</dt>
+      <dd>
+        {surface.models.join(", ")}
+        <span>
+          Selected in Flow: {surface.current}. One Generate uses {creditText(surface.currentCredits)}.
+        </span>
+      </dd>
+    </>
+  );
+}
+
+function AccountSummary({ account }: { account: FlowAccount }) {
+  return (
+    <dl className="ohf-flow-account">
+      <dt>Flow credits</dt>
+      <dd>
+        {creditText(account.credits)} left{account.plan ? `, ${account.plan} plan` : ""}
+        {account.resets && <span>Resets {account.resets}</span>}
+      </dd>
+      {account.surfaces ? (
+        <>
+          <SurfaceRow label="Image models" surface={account.surfaces.image} />
+          <SurfaceRow label="Video models" surface={account.surfaces.video} />
+        </>
+      ) : (
+        <>
+          <dt>Models</dt>
+          <dd>Create a project in Google Flow first. Flow shows its models only inside a project.</dd>
+        </>
+      )}
+      <dt>Last read</dt>
+      <dd>{new Date(account.checkedAt).toLocaleString()}</dd>
+    </dl>
+  );
+}
+
+function ImageTest({ onRunning }: { onRunning: (running: boolean) => void }) {
+  const [prompt, setPrompt] = useState("");
+  const [visible, setVisible] = useState(true);
+  const [run, setRun] = useState<FlowImageRun | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const running = run?.phase === "running";
+
+  useEffect(() => {
+    onRunning(running);
+  }, [onRunning, running]);
+
+  useEffect(() => {
+    let live = true;
+    const read = () => {
+      void readMyFlowImage()
+        .then(unwrap)
+        .then((next) => {
+          if (live) setRun(next);
+        })
+        .catch((caught) => {
+          if (live) setError(caught instanceof Error ? caught.message : "Could not read the image test");
+        });
+    };
+    read();
+    const timer = running ? window.setInterval(read, 1500) : undefined;
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [running]);
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setRun({ phase: "running" });
+    try {
+      setRun(unwrap(await startMyFlowImage({ prompt, visible })));
+    } catch (caught) {
+      setRun(null);
+      setError(caught instanceof Error ? caught.message : "The image test did not start");
+    }
   }
-  if (snapshot.phase === "failed") return "Connect stopped.";
-  return "Press Start to open Google Flow in this page.";
-}
 
-function pointOnFrame(
-  event: { clientX: number; clientY: number },
-  frame: HTMLElement,
-  viewport: { width: number; height: number },
-): { x: number; y: number } {
-  const rect = frame.getBoundingClientRect();
-  const x = ((event.clientX - rect.left) / rect.width) * viewport.width;
-  const y = ((event.clientY - rect.top) / rect.height) * viewport.height;
-  return {
-    x: Math.max(0, Math.min(viewport.width, x)),
-    y: Math.max(0, Math.min(viewport.height, y)),
-  };
-}
+  const problem = error ?? (run?.phase === "failed" || run?.phase === "unknown" ? run.error : null);
 
-function mouseButton(button: number): "none" | "left" | "middle" | "right" {
-  if (button === 1) return "middle";
-  if (button === 2) return "right";
-  if (button === 0) return "left";
-  return "none";
+  return (
+    <form className="ohf-flow-test" onSubmit={(event) => void onSubmit(event)}>
+      <label className="ohf-field">
+        <div className="ohf-field-label">Test one image</div>
+        <input
+          className="ohf-input"
+          required
+          maxLength={4000}
+          placeholder="Describe the image"
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          disabled={running}
+        />
+      </label>
+      <label className="ohf-flow-test-visible">
+        <input
+          type="checkbox"
+          checked={visible}
+          onChange={(event) => setVisible(event.target.checked)}
+          disabled={running}
+        />
+        Show the Edge window while it works
+      </label>
+      <p className="ohf-keys-copy">
+        Uses the image model selected in Google Flow, in your latest Flow project. It stops before sending if Flow asks
+        for any credits.
+      </p>
+      <button type="submit" className="ohf-keys-save" disabled={running}>
+        {running ? "Generating in Google Flow…" : "Generate one image"}
+      </button>
+      {problem && (
+        <div className="ohf-alert" role="alert">
+          <span className="ohf-alert-text">{problem}</span>
+        </div>
+      )}
+      {run?.phase === "completed" && (
+        <figure className="ohf-flow-result">
+          <img src={withBasePath(run.imageUrl)} alt="Result from Google Flow" />
+          <figcaption>
+            Saved to your gallery. {run.model}, {creditText(run.credits)}.
+          </figcaption>
+        </figure>
+      )}
+    </form>
+  );
 }
 
 export function FlowConnectPanel() {
   const router = useRouter();
-  const frameRef = useRef<HTMLDivElement>(null);
-  const snapshotRef = useRef<FlowConnectSnapshot>(IDLE);
-  const lastMoveAt = useRef(0);
-  const inputChain = useRef(Promise.resolve());
   const [ready, setReady] = useState(false);
-  const [snapshot, setSnapshot] = useState<FlowConnectSnapshot>(IDLE);
+  const [connection, setConnection] = useState<FlowConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-
-  const applySnapshot = useCallback((next: FlowConnectSnapshot) => {
-    snapshotRef.current = next;
-    setSnapshot(next);
-  }, []);
+  const [generating, setGenerating] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -88,154 +192,94 @@ export function FlowConnectPanel() {
     };
   }, [router]);
 
+  const phase = connection?.phase;
+  const waiting = phase === "login_window" || phase === "checking";
+
   useEffect(() => {
     if (!ready) return;
     let live = true;
-    const tick = () => {
-      void readFlowConnect()
+    const read = () => {
+      void readMyFlowConnection()
         .then(unwrap)
         .then((next) => {
-          if (live) applySnapshot(next);
+          if (live) setConnection(next);
         })
         .catch((caught) => {
-          if (!live) return;
-          setActionError(caught instanceof Error ? caught.message : "Could not read Connect Google Flow");
+          if (live) setActionError(caught instanceof Error ? caught.message : "Could not read the connection");
         });
     };
-    tick();
-    const timer = window.setInterval(tick, 250);
+    read();
+    if (!waiting) {
+      return () => {
+        live = false;
+      };
+    }
+    const timer = window.setInterval(read, 1000);
     return () => {
       live = false;
       window.clearInterval(timer);
     };
-  }, [applySnapshot, ready]);
+  }, [ready, waiting]);
 
-  useEffect(() => {
-    const frame = frameRef.current;
-    if (!frame) return;
-    const onWheel = (event: globalThis.WheelEvent) => {
-      event.preventDefault();
-    };
-    frame.addEventListener("wheel", onWheel, { passive: false });
-    return () => frame.removeEventListener("wheel", onWheel);
-  }, [ready]);
-
-  function sendInput(input: FlowConnectInput) {
-    inputChain.current = inputChain.current
-      .then(async () => {
-        applySnapshot(unwrap(await sendFlowConnectInput(input)));
-      })
-      .catch((caught) => {
-        setActionError(caught instanceof Error ? caught.message : "Could not send input to Edge");
-      });
-  }
-
-  async function onStart() {
+  async function act(action: () => Promise<ActionResult<FlowConnection>>) {
     setBusy(true);
     setActionError(null);
     try {
-      applySnapshot(unwrap(await startFlowConnect()));
+      setConnection(unwrap(await action()));
     } catch (caught) {
-      setActionError(caught instanceof Error ? caught.message : "Could not start Connect Google Flow");
+      setActionError(caught instanceof Error ? caught.message : "Google Flow did not respond");
     } finally {
       setBusy(false);
     }
   }
 
-  async function onStop() {
-    setBusy(true);
-    setActionError(null);
-    try {
-      applySnapshot(unwrap(await stopFlowConnect()));
-    } catch (caught) {
-      setActionError(caught instanceof Error ? caught.message : "Could not stop Connect Google Flow");
-    } finally {
-      setBusy(false);
-    }
+  if (!ready || !connection) {
+    return <p className="ohf-keys-copy">{actionError ?? "Loading…"}</p>;
   }
 
-  function viewportOrNull() {
-    return snapshotRef.current.viewport;
-  }
-
-  function onFrameMouse(event: MouseEvent<HTMLDivElement>, type: "mousePressed" | "mouseReleased" | "mouseMoved") {
-    const viewport = viewportOrNull();
-    const frame = frameRef.current;
-    if (!viewport || !frame || snapshotRef.current.phase !== "awaiting_login") return;
-    if (type !== "mouseMoved") event.preventDefault();
-    if (type === "mouseMoved") {
-      const now = Date.now();
-      if (now - lastMoveAt.current < 40) return;
-      lastMoveAt.current = now;
-    }
-    frame.focus();
-    const point = pointOnFrame(event, frame, viewport);
-    sendInput({
-      kind: "mouse",
-      type,
-      x: point.x,
-      y: point.y,
-      button: type === "mouseMoved" ? "none" : mouseButton(event.button),
-      clickCount: type === "mouseMoved" ? 0 : event.detail || 1,
-    });
-  }
-
-  function onFrameWheel(event: WheelEvent<HTMLDivElement>) {
-    const viewport = viewportOrNull();
-    const frame = frameRef.current;
-    if (!viewport || !frame || snapshotRef.current.phase !== "awaiting_login") return;
-    event.preventDefault();
-    const point = pointOnFrame(event, frame, viewport);
-    sendInput({
-      kind: "wheel",
-      x: point.x,
-      y: point.y,
-      deltaX: event.deltaX,
-      deltaY: event.deltaY,
-    });
-  }
-
-  function onFrameKey(event: KeyboardEvent<HTMLDivElement>, type: "keyDown" | "keyUp") {
-    if (snapshotRef.current.phase !== "awaiting_login") return;
-    if (event.key === "Tab") return;
-    event.preventDefault();
-    if (type === "keyDown" && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      sendInput({ kind: "text", text: event.key });
-      return;
-    }
-    sendInput({
-      kind: "key",
-      type,
-      key: event.key,
-      code: event.code,
-      text: event.key.length === 1 ? event.key : "",
-      windowsVirtualKeyCode: event.keyCode,
-    });
-  }
-
-  if (!ready) return <p className="ohf-keys-copy">Loading…</p>;
-
-  const error = snapshot.error ?? actionError;
-  const viewport = snapshot.viewport ?? { width: 1280, height: 800 };
-  const live = snapshot.phase === "awaiting_login";
-  const running = snapshot.phase === "starting" || live;
+  const error = actionError ?? connection.error;
+  const hasSession = phase === "connected" || phase === "failed";
 
   return (
     <div className="ohf-auth-form ohf-flow-connect">
       <p className="ohf-keys-copy">
-        Sign in to Google here. Vicend login stays username and password. This trial uses one Edge profile on this PC.
+        Sign in to your own Google account in a normal Edge window on this PC. Vicend never sees your password. The
+        session stays on this PC until you disconnect.
       </p>
       <div className="ohf-flow-connect-bar">
         <p className="ohf-flow-connect-status" role="status">
-          {statusText(snapshot)}
+          {STATUS[connection.phase]}
         </p>
         <div className="ohf-flow-connect-actions">
-          <button type="button" className="ohf-keys-save" onClick={() => void onStart()} disabled={busy || running}>
-            {snapshot.phase === "starting" ? "Starting…" : "Start"}
-          </button>
-          <button type="button" className="ohf-btn-quiet" onClick={() => void onStop()} disabled={busy || snapshot.phase === "idle"}>
-            Stop
-          </button>
+          {hasSession ? (
+            <button
+              type="button"
+              className="ohf-keys-save"
+              onClick={() => void act(checkMyFlowSession)}
+              disabled={busy || generating}
+            >
+              {busy ? "Working…" : "Check again"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ohf-keys-save"
+              onClick={() => void act(openMyFlowLogin)}
+              disabled={busy || waiting}
+            >
+              {phase === "login_window" ? "Edge window open" : "Sign in with Edge"}
+            </button>
+          )}
+          {phase !== "not_connected" && (
+            <button
+              type="button"
+              className="ohf-btn-quiet"
+              onClick={() => void act(disconnectMyFlow)}
+              disabled={busy || generating || phase === "checking"}
+            >
+              {phase === "login_window" ? "Cancel" : "Disconnect"}
+            </button>
+          )}
         </div>
       </div>
       {error && (
@@ -243,41 +287,8 @@ export function FlowConnectPanel() {
           <span className="ohf-alert-text">{error}</span>
         </div>
       )}
-      <div
-        ref={frameRef}
-        className="ohf-flow-connect-frame"
-        tabIndex={live ? 0 : -1}
-        role="application"
-        aria-label="Google Flow login frame"
-        aria-disabled={!live}
-        onMouseDown={(event) => onFrameMouse(event, "mousePressed")}
-        onMouseUp={(event) => onFrameMouse(event, "mouseReleased")}
-        onMouseMove={(event) => onFrameMouse(event, "mouseMoved")}
-        onWheel={onFrameWheel}
-        onKeyDown={(event) => onFrameKey(event, "keyDown")}
-        onKeyUp={(event) => onFrameKey(event, "keyUp")}
-        onPaste={(event) => {
-          if (!live) return;
-          const text = event.clipboardData.getData("text");
-          if (!text) return;
-          event.preventDefault();
-          sendInput({ kind: "text", text: text.slice(0, 200) });
-        }}
-        onContextMenu={(event) => event.preventDefault()}
-      >
-        {snapshot.frameJpegBase64 ? (
-          <img
-            src={`data:image/jpeg;base64,${snapshot.frameJpegBase64}`}
-            alt="Live Google Flow page"
-            width={viewport.width}
-            height={viewport.height}
-          />
-        ) : (
-          <p className="ohf-flow-connect-empty">
-            {snapshot.phase === "starting" ? "Edge is opening Google Flow." : "The live frame appears here after Start."}
-          </p>
-        )}
-      </div>
+      {connection.account && <AccountSummary account={connection.account} />}
+      {phase === "connected" && <ImageTest onRunning={setGenerating} />}
       <p className="ohf-auth-foot">
         <Link href="/account">Account</Link>
         {" · "}

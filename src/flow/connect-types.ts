@@ -1,37 +1,30 @@
-export type FlowConnectPhase = "idle" | "starting" | "awaiting_login" | "failed";
+export type FlowConnectionPhase = "not_connected" | "login_window" | "checking" | "connected" | "failed";
 
-export type FlowConnectSnapshot = {
-  phase: FlowConnectPhase;
-  error: string | null;
-  frameJpegBase64: string | null;
-  viewport: { width: number; height: number } | null;
+export type FlowSurface = {
+  models: string[];
+  /** The settings Flow has selected now, as Flow words them. */
+  current: string;
+  /** What Flow says one Generate costs with those settings. */
+  currentCredits: number;
 };
 
-export type FlowConnectInput =
-  | {
-      kind: "mouse";
-      type: "mousePressed" | "mouseReleased" | "mouseMoved";
-      x: number;
-      y: number;
-      button: "none" | "left" | "middle" | "right";
-      clickCount: number;
-    }
-  | {
-      kind: "wheel";
-      x: number;
-      y: number;
-      deltaX: number;
-      deltaY: number;
-    }
-  | {
-      kind: "key";
-      type: "keyDown" | "keyUp";
-      key: string;
-      code: string;
-      text: string;
-      windowsVirtualKeyCode: number;
-    }
-  | {
-      kind: "text";
-      text: string;
-    };
+export type FlowAccount = {
+  credits: number;
+  plan: string | null;
+  resets: string | null;
+  /** Null when the account has no Flow project yet, because Flow shows models only inside one. */
+  surfaces: { image: FlowSurface; video: FlowSurface } | null;
+  checkedAt: string;
+};
+
+export type FlowImageRun =
+  | { phase: "running" }
+  | { phase: "completed"; imageUrl: string; model: string; credits: number }
+  /** `unknown`: Generate was pressed, but Vicend did not see how it ended. */
+  | { phase: "failed" | "unknown"; error: string };
+
+export type FlowConnection = {
+  phase: FlowConnectionPhase;
+  error: string | null;
+  account: FlowAccount | null;
+};

@@ -7513,33 +7513,56 @@ a.ohf-key-link {
   flex-shrink: 0;
 }
 
-.ohf-flow-connect-frame {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 10;
-  overflow: hidden;
-  border-radius: 12px;
-  border: 1px solid var(--line-2);
-  background: var(--s1);
-  cursor: pointer;
-  touch-action: none;
-}
-
-.ohf-flow-connect-frame img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  background: #fff;
-}
-
-.ohf-flow-connect-empty {
+.ohf-flow-account {
   display: grid;
-  place-items: center;
-  height: 100%;
-  padding: 24px 16px;
-  text-align: center;
+  grid-template-columns: auto 1fr;
+  gap: 10px 16px;
+  margin: 0;
   font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ohf-flow-account dt {
   color: var(--tx3);
+}
+
+.ohf-flow-account dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--tx);
+}
+
+.ohf-flow-account dd span {
+  display: block;
+  color: var(--tx2);
+}
+
+.ohf-flow-test {
+  display: grid;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-2);
+}
+
+.ohf-flow-test-visible {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--tx2);
+}
+
+.ohf-flow-result {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--tx2);
+}
+
+.ohf-flow-result img {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  border-radius: 12px;
 }
 
 @media (max-width: 720px) {
