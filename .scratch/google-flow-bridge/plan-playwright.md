@@ -77,6 +77,9 @@ Hasil 2026-12-29, headless, lewat studio di `localhost:3000`:
 - Gambar Nano Banana 3, 2K: 33 dan 45 detik sampai masuk galeri, 0 kredit. Dua gambar Nano Banana 2 Lite dalam satu tekan: 21 detik.
 - Video Omni 1.2 Flash, 360p, 3 detik: 45 dan 37 detik, masing-masing 3 kredit.
 - Tombol Download milik Flow macet di browser ini, jadi berkas diambil dari alamatnya: `=s0` untuk gambar asli, `=m15` untuk video asli. `=m18` adalah salinan yang lebih kecil.
+- Server berkas Google bisa lambat atau macet pada satu sambungan. Karena itu berkas diambil per 256 KB, enam bagian sekaligus, dan bagian yang gagal diulang sendiri. Sebelumnya video 720p (3,3 MB) selalu gagal karena diambil utuh.
+- Setelah Generate ditekan, id hasil dicatat di `.flow-profiles/<user>/sent-<requestId>.json`. Jika unduhan gagal atau server mati, Vicend mengambil hasil itu lagi tanpa menekan Generate. **Check again** di halaman Google Flow mengulanginya kapan saja. Catatan tetap ada setelah Disconnect.
+- Batch gambar yang tetap tidak lengkap setelah semua percobaan disimpan sebagian, tanpa pesan.
 - Balasan Flow untuk permintaan generate menyebut ID media yang akan dibuat. Vicend hanya mengambil ID itu, jadi berkas lama atau milik proses lain tidak bisa tertukar.
 
 ### 4. Antrean dan kegagalan
@@ -94,7 +97,7 @@ Server produksi tetap menunggu spike di `issues/02-login-spike-server.md`.
 
 ## Verifikasi
 
-**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 120.516 keadaan berbeda. Jaminan bahwa setiap job berakhir lolos untuk 2 job dan 7.380 keadaan.
+**Model formal rancangan** (`formal/FlowSession.tla`, dijalankan dengan `node .scratch/google-flow-bridge/formal/run.mjs`): lolos untuk 3 job dan 406.536 keadaan berbeda. Jaminan bahwa setiap job berakhir lolos untuk 2 job dan 15.544 keadaan. Begitu juga jaminan bahwa hasil yang sudah diberi id oleh Flow sampai ke galeri, kecuali Flow menolak atau pengguna memutus sambungan. Keduanya menganggap server pada akhirnya tetap hidup; yang kedua juga menganggap pengguna menekan Check again dan unduhan akhirnya berhasil.
 
 | Janji | Penjaga yang jika dihapus membuat pemeriksaan gagal |
 | --- | --- |

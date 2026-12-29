@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import type { Page } from "playwright-core";
 
@@ -7,14 +7,23 @@ import { createApiJob, findApiJob, parseJobResult, TERMINAL_JOB_STATUSES, update
 import type { ApiJobResult, ApiJobRow } from "@/generation/api-jobs";
 import { ensureArchivedUrl, uploadPublicPath } from "@/generation/archive-media";
 import { flowCreditsFor, parseSettings } from "@/generation/catalog";
-import type { GenerationPlane, ModelEntry } from "@/generation/catalog";
+import type { GenerationPlane } from "@/generation/catalog";
 import { mirrorStudioJobToGallery, settleGalleryRun } from "@/generation/gallery";
 import { sniffImageMime, uploadIdFrom } from "@/generation/local-upload";
 import type { GenerationStatus, QueuedGeneration, StatusResult } from "@/generation/platform";
 import { ActionError } from "@/lib/action-result";
 
 import { doubtFlowBalance, flowUserFile, keepFlowBalance, readFlowConnection, withFlowPage } from "./connection";
-import { FlowNotSubmittedError, FlowRefusedError, generateInFlow, type FlowOrder } from "./flow-page";
+import {
+  collectInFlow,
+  FlowGoneError,
+  FlowNotSubmittedError,
+  FlowRefusedError,
+  generateInFlow,
+  type FlowDelivery,
+  type FlowOrder,
+  type FlowSent,
+} from "./flow-page";
 
 const REQUEST_PREFIX = "flow-";
 const PROMPT_MAX = 4000;
@@ -23,6 +32,10 @@ const COOLDOWN_MS = 30 * 60_000;
 const COOLING = "Google Flow refused a run as unusual activity. Vicend waits 30 minutes before it sends another.";
 const LEFT = "Google Flow is not connected. Nothing was sent.";
 const UNUSUAL = "UNUSUAL_ACTIVITY";
+const UNFETCHED =
+  "Google Flow took this run, but Vicend could not download the result. Press Check again on the Google Flow page to fetch it. That costs no credits.";
+/** Pauses before each new try to fetch a result, each in a fresh browser. */
+const COLLECT_PAUSES_MS = [0, 20_000, 60_000];
 const LOST = "Vicend restarted during this run. Look in Google Flow before you try again.";
 
 /* Kept on globalThis so a dev reload does not lose track of a run in progress. */
@@ -102,7 +115,9 @@ export async function flowStatuses(userId: number, requestIds: string[]): Promis
       /* Nobody follows this row any more, and it may have been sent, so it is never sent again. */
       if (!active && !TERMINAL_JOB_STATUSES.includes(job.status)) {
         const { images, video } = parseJobResult(job.result);
-        job = images?.length || video ? await deliver(job) : await fail(job, LOST);
+        if (images?.length || video) job = await deliver(job);
+        else if (await readSent(userId, requestId)) followSent(job);
+        else job = await fail(job, LOST);
       }
       return { requestId, status: statusOf(job) };
     }),
@@ -120,12 +135,13 @@ function statusOf(job: ApiJobRow): GenerationStatus {
   };
 }
 
-async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, "beforeSubmit" | "onAccepted">): Promise<void> {
+async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, "beforeSubmit" | "onSent" | "onAccepted">): Promise<void> {
   let submitted = false;
   try {
-    const delivery = await withFlowPage(userId, async (page, leaving) => {
+    const press = () => withFlowPage(userId, async (page, leaving) => {
       if (await isCooling(userId)) throw new FlowNotSubmittedError(COOLING);
       let balance: Promise<void> | null = null;
+      let keeping: Promise<void> | null = null;
       try {
         return await generateInFlow(page, {
           ...order,
@@ -137,6 +153,11 @@ async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, 
             submitted = true;
             await doubtFlowBalance(userId);
           },
+          onSent: (sent) => {
+            keeping = writeFile(sentFile(userId, requestId), JSON.stringify(sent), "utf8").catch((caught) =>
+              console.error(`[flow] ${requestId} could not be noted: ${messageOf(caught)}`),
+            );
+          },
           /* While Flow renders, so it costs no time. */
           onAccepted: () => {
             balance = keepFlowBalance(userId, page);
@@ -146,24 +167,128 @@ async function runJob(userId: number, requestId: string, order: Omit<FlowOrder, 
         await keepEvidence(userId, page);
         throw caught;
       } finally {
+        await keeping;
         /* The files are here. A slow credit read must not hold them. */
         await Promise.race([balance, new Promise((resolve) => setTimeout(resolve, 5_000))]);
       }
     });
+    const delivery = await press().catch(async (caught) => {
+      const lost = submitted && !(caught instanceof FlowRefusedError);
+      if (!lost || !(await readSent(userId, requestId))) throw caught;
+      console.error(`[flow] ${requestId} was made but not fetched: ${messageOf(caught)}`);
+      return collect(userId, requestId, order.model.surface === "video", COLLECT_PAUSES_MS);
+    });
     if (!delivery) throw new FlowNotSubmittedError(LEFT);
     if (delivery.refusal?.includes(UNUSUAL)) await startCooling(userId);
-    const result = await storeFiles(userId, requestId, order.model, delivery.files);
-    await updateApiJob(requestId, { result });
-    const job = await findApiJob(requestId);
-    if (!job) throw new Error("The Flow job row is missing");
-    await deliver(job);
+    await finish(userId, requestId, delivery);
   } catch (caught) {
-    console.error("[flow] run failed", { requestId, submitted, message: caught instanceof Error ? caught.message : caught });
+    console.error(`[flow] ${requestId} failed, submitted ${submitted}: ${messageOf(caught)}`);
     if (caught instanceof FlowRefusedError && caught.message.includes(UNUSUAL)) await startCooling(userId);
     const job = await findApiJob(requestId);
     if (submitted) await doubtFlowBalance(userId);
-    if (job) await fail(job, failureText(caught, submitted));
+    if (job) await closeFailed(job, caught, submitted);
   }
+}
+
+const messageOf = (caught: unknown) => (caught instanceof Error ? caught.message : String(caught));
+
+/** Kept beside the profile, because only this Google session can fetch the files. */
+const sentFile = (userId: number, requestId: string) => flowUserFile(userId, `sent-${requestId}.json`);
+
+async function readSent(userId: number, requestId: string): Promise<FlowSent | null> {
+  try {
+    return JSON.parse(await readFile(sentFile(userId, requestId), "utf8")) as FlowSent;
+  } catch {
+    return null;
+  }
+}
+
+const dropNote = (userId: number, requestId: string) =>
+  rm(sentFile(userId, requestId), { force: true }).catch(() => undefined);
+
+/** Fetches what an earlier press made. Never presses Generate. */
+async function collect(
+  userId: number,
+  requestId: string,
+  video: boolean,
+  pauses: readonly number[],
+): Promise<FlowDelivery> {
+  const sent = await readSent(userId, requestId);
+  if (!sent) throw new FlowGoneError("Nothing is known about this run in Flow");
+  let last: unknown;
+  for (const [index, pause] of pauses.entries()) {
+    const partial = index === pauses.length - 1;
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    try {
+      const delivery = await withFlowPage(userId, (page) => collectInFlow(page, sent, video, partial));
+      if (delivery) return delivery;
+      throw new Error("Google Flow is not connected");
+    } catch (caught) {
+      if (caught instanceof FlowGoneError || caught instanceof FlowRefusedError) throw caught;
+      console.error(`[flow] ${requestId} not fetched yet: ${messageOf(caught)}`);
+      last = caught;
+    }
+  }
+  throw last;
+}
+
+async function finish(userId: number, requestId: string, delivery: FlowDelivery): Promise<void> {
+  const found = await findApiJob(requestId);
+  if (!found) throw new Error("The Flow job row is missing");
+  const result = await storeFiles(userId, requestId, found.kind === "video", delivery.files);
+  await updateApiJob(requestId, { result });
+  const job = await findApiJob(requestId);
+  if (!job) throw new Error("The Flow job row is missing");
+  await deliver(job);
+}
+
+/** Goes on with a run that was already sent, after a restart or a failed download. */
+function followSent(job: ApiJobRow, pauses: readonly number[] = COLLECT_PAUSES_MS): void {
+  const { request_id: requestId, user_id: userId } = job;
+  if (runs.active.has(requestId)) return;
+  runs.active.add(requestId);
+  void collect(userId, requestId, job.kind === "video", pauses)
+    .then(async (delivery) => {
+      if (delivery.refusal?.includes(UNUSUAL)) await startCooling(userId);
+      await finish(userId, requestId, delivery);
+    })
+    .catch(async (caught) => {
+      if (caught instanceof FlowRefusedError && caught.message.includes(UNUSUAL)) await startCooling(userId);
+      console.error(`[flow] ${requestId} could not be fetched: ${messageOf(caught)}`);
+      await closeFailed(job, caught, true);
+    })
+    .catch((caught) => console.error(`[flow] ${requestId} could not be closed: ${messageOf(caught)}`))
+    .finally(() => runs.active.delete(requestId));
+}
+
+/** Fetches every result that an earlier run left in Flow. Returns at once. */
+export async function fetchLeftResults(userId: number): Promise<void> {
+  const names = await readdir(flowUserFile(userId, ".")).catch(() => [] as string[]);
+  for (const name of names) {
+    const requestId = /^sent-(flow-[\w-]+)\.json$/.exec(name)?.[1];
+    if (!requestId) continue;
+    try {
+      const job = await findApiJob(requestId);
+      if (runs.active.has(requestId)) continue;
+      if (job?.user_id !== userId || job.status === "completed") {
+        await dropNote(userId, requestId);
+        continue;
+      }
+      /* Open again, so a restart in the middle picks it up. */
+      await updateApiJob(requestId, { status: "submitting", error: null });
+      followSent(job, [0, 20_000]);
+    } catch (caught) {
+      console.error(`[flow] ${requestId} not looked up: ${messageOf(caught)}`);
+    }
+  }
+}
+
+async function closeFailed(job: ApiJobRow, caught: unknown, submitted: boolean): Promise<void> {
+  /* Another path may have delivered it meanwhile. */
+  if ((await findApiJob(job.request_id))?.status === "completed") return;
+  if (caught instanceof FlowRefusedError) await dropNote(job.user_id, job.request_id);
+  const waiting = !(caught instanceof FlowGoneError) && (await readSent(job.user_id, job.request_id)) !== null;
+  await fail(job, waiting ? UNFETCHED : failureText(caught, submitted));
 }
 
 /** Puts the stored files in the gallery. "completed" is written last, and only when they are really there. */
@@ -176,7 +301,8 @@ async function deliver(job: ApiJobRow): Promise<ApiJobRow> {
     if (attempt === 3) throw new Error("The gallery did not keep the finished files");
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
-  await updateApiJob(job.request_id, { status: "completed" });
+  await updateApiJob(job.request_id, { status: "completed", error: null });
+  await dropNote(job.user_id, job.request_id);
   return done;
 }
 
@@ -201,10 +327,9 @@ function failureText(caught: unknown, submitted: boolean): string {
 async function storeFiles(
   userId: number,
   requestId: string,
-  model: ModelEntry,
+  video: boolean,
   files: Buffer[],
 ): Promise<ApiJobResult> {
-  const video = model.surface === "video";
   const stored = await Promise.all(
     files.map(async (bytes, index) => {
       const mime = video ? "video/mp4" : sniffImageMime(bytes);

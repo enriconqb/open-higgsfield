@@ -275,7 +275,7 @@ export async function mirrorStudioJobToGallery(userId: number, job: ApiJobRow): 
   await mirrorJob(userId, job, "studio");
 }
 
-/** Drops the run's tiles that still say "running" and counts its finished ones. */
+/** Counts the run's finished tiles. Drops the ones that still say "running", and once some are finished, the failed one. */
 export async function settleGalleryRun(userId: number, requestId: string): Promise<number> {
   const rows = await queryRows<RowDataPacket & { client_id: string; status: string | null; files: number | null }>(
     `SELECT client_id, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.status')) AS status,
@@ -283,11 +283,13 @@ export async function settleGalleryRun(userId: number, requestId: string): Promi
        FROM generation_results WHERE user_id = ? AND (client_id = ? OR client_id LIKE ?)`,
     [userId, requestId, `${requestId}#%`],
   );
+  const finished = rows.filter((row) => row.status === "completed" && Number(row.files) > 0).length;
   for (const row of rows) {
-    if (row.status !== "running") continue;
+    const replaced = row.status === "failed" && finished > 0 && !Number(row.files);
+    if (row.status !== "running" && !replaced) continue;
     await execute(`DELETE FROM generation_results WHERE user_id = ? AND client_id = ?`, [userId, row.client_id]);
   }
-  return rows.filter((row) => row.status === "completed" && Number(row.files) > 0).length;
+  return finished;
 }
 
 async function teamIdForToken(tokenId: number | null): Promise<number | null> {

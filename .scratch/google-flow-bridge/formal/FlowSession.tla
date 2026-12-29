@@ -29,11 +29,13 @@ VARIABLES
   step,      \* progress of the run in memory
   clicks,    \* times Generate was pressed in Flow for the job
   made,      \* Flow finished the files
+  sent,      \* Flow's ids for the files are noted on disk
   saved,     \* the files are stored and named in the job row
   gallery,   \* the job's files are in the Vicend gallery
-  bad        \* history: promises broken
+  bad,       \* history: promises broken
+  refused    \* history: jobs Flow said no to
 
-vars == <<up, win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, saved, gallery, bad>>
+vars == <<up, win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 world == <<up, win, linked, asked, priceUp>>
 
 None == "none"
@@ -41,12 +43,13 @@ Terminal == {"completed", "failed"}
 
 Init ==
   /\ up = TRUE /\ win = FALSE /\ holder = None /\ linked = FALSE /\ asked = FALSE
-  /\ cooling = FALSE /\ known = FALSE /\ priceUp = FALSE /\ bad = {}
+  /\ cooling = FALSE /\ known = FALSE /\ priceUp = FALSE /\ bad = {} /\ refused = {}
   /\ status = [j \in Jobs |-> "new"]
   /\ active = {}
   /\ step = [j \in Jobs |-> "idle"]
   /\ clicks = [j \in Jobs |-> 0]
   /\ made = [j \in Jobs |-> FALSE]
+  /\ sent = [j \in Jobs |-> FALSE]
   /\ saved = [j \in Jobs |-> FALSE]
   /\ gallery = [j \in Jobs |-> FALSE]
 
@@ -56,11 +59,11 @@ End(j, s) ==
 
 OpenLogin ==
   /\ up /\ ~win /\ ~linked /\ holder = None /\ win' = TRUE
-  /\ UNCHANGED <<up, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<up, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 CloseLogin ==
   /\ win /\ win' = FALSE /\ \E s \in BOOLEAN : linked' = s
-  /\ UNCHANGED <<up, holder, asked, cooling, known, priceUp, status, active, step, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<up, holder, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 (* submitFlowGeneration: the row is written before the run is followed. *)
 Submit(j) ==
@@ -68,7 +71,7 @@ Submit(j) ==
   /\ status' = [status EXCEPT ![j] = "queued"]
   /\ active' = active \cup {j}
   /\ step' = [step EXCEPT ![j] = "waiting"]
-  /\ UNCHANGED <<world, holder, cooling, known, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<world, holder, cooling, known, clicks, made, sent, saved, gallery, bad, refused>>
 
 (* A run reaches the front of the queue and opens the browser, or stops. *)
 Open(j) ==
@@ -79,7 +82,7 @@ Open(j) ==
           /\ bad' = IF holder # None THEN bad \cup {"two browsers"} ELSE bad
           /\ UNCHANGED <<status, active>>
      ELSE End(j, "failed") /\ UNCHANGED <<holder, bad>>
-  /\ UNCHANGED <<world, cooling, known, clicks, made, saved, gallery>>
+  /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, refused>>
 
 (* Flow's price against the button's price, then the row, then the last look
    at Disconnect. The press follows at once. *)
@@ -89,29 +92,71 @@ CheckPrice(j) ==
      THEN End(j, "failed") /\ holder' = None
      ELSE /\ status' = [status EXCEPT ![j] = "submitting"]
           /\ step' = [step EXCEPT ![j] = "ready"] /\ UNCHANGED <<active, holder>>
-  /\ UNCHANGED <<world, cooling, known, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, bad, refused>>
+
+(* Flow answers the press with the ids of what it will make. *)
+Accept(j) ==
+  /\ up /\ step[j] = "pressed"
+  /\ sent' = [sent EXCEPT ![j] = Break # "no-note"]
+  /\ step' = [step EXCEPT ![j] = "clicked"]
+  /\ UNCHANGED <<world, holder, cooling, known, status, active, clicks, made, saved, gallery, bad, refused>>
 
 Click(j) ==
   /\ up /\ step[j] = "ready" /\ clicks[j] < 2
   /\ clicks' = [clicks EXCEPT ![j] = @ + 1]
-  /\ step' = [step EXCEPT ![j] = "clicked"]
+  /\ step' = [step EXCEPT ![j] = "pressed"]
   /\ bad' = bad \cup (IF cooling THEN {"cooling"} ELSE {})
                 \cup (IF ~linked \/ asked THEN {"unlinked"} ELSE {})
                 \cup (IF priceUp THEN {"price"} ELSE {})
-  /\ UNCHANGED <<world, holder, cooling, known, status, active, made, saved, gallery>>
+  /\ UNCHANGED <<world, holder, cooling, known, status, active, made, sent, saved, gallery, refused>>
 
-(* Flow says no, or the time limit passes. After the limit Flow may still finish. *)
+(* Flow says no, before or after it names the files. Nothing will be made. *)
 Refused(j) ==
-  /\ up /\ step[j] = "clicked"
+  /\ up /\ step[j] \in {"pressed", "clicked"} /\ ~made[j]
   /\ End(j, "failed") /\ holder' = None
+  /\ sent' = [sent EXCEPT ![j] = FALSE] /\ refused' = refused \cup {j}
   /\ \E c \in BOOLEAN : cooling' = (cooling \/ c) /\ known' = (known \/ c)
   /\ UNCHANGED <<world, clicks, made, saved, gallery, bad>>
 
+(* The render limit passes or the download fails. The browser closes; with the
+   note, the run goes on to fetch the files in a new one. *)
+Lose(j) ==
+  /\ up /\ step[j] \in {"pressed", "clicked"} /\ holder' = None
+  /\ IF sent[j]
+     THEN step' = [step EXCEPT ![j] = "fetching"] /\ UNCHANGED <<status, active>>
+     ELSE End(j, "failed")
+  /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, bad, refused>>
+
+(* collectInFlow opens the project. It never presses Generate. *)
+OpenFetch(j) ==
+  /\ up /\ step[j] = "fetching" /\ holder = None /\ linked /\ ~win /\ ~asked
+  /\ holder' = j /\ step' = [step EXCEPT ![j] = "looking"]
+  /\ UNCHANGED <<world, cooling, known, status, active, clicks, made, sent, saved, gallery, bad, refused>>
+
+Fetch(j) ==
+  /\ up /\ step[j] = "looking" /\ made[j] /\ holder' = None
+  /\ saved' = [saved EXCEPT ![j] = TRUE] /\ step' = [step EXCEPT ![j] = "saving"]
+  /\ UNCHANGED <<world, cooling, known, status, active, clicks, made, sent, gallery, bad, refused>>
+
+(* The tries are used up. The note stays, so Check again can go on. A fetch that
+   waits in the queue keeps waiting, unless the person disconnects. *)
+GiveUp(j) ==
+  /\ up /\ \/ step[j] = "looking"
+           \/ step[j] = "fetching" /\ (asked \/ ~linked)
+  /\ End(j, "failed") /\ holder' = IF step[j] = "looking" THEN None ELSE holder
+  /\ UNCHANGED <<world, cooling, known, clicks, made, sent, saved, gallery, bad, refused>>
+
+CheckAgain(j) ==
+  /\ up /\ linked /\ status[j] = "failed" /\ sent[j] /\ j \notin active
+  /\ active' = active \cup {j} /\ step' = [step EXCEPT ![j] = "fetching"]
+  /\ status' = IF Break = "check-again-stays-failed" THEN status ELSE [status EXCEPT ![j] = "submitting"]
+  /\ UNCHANGED <<world, holder, cooling, known, clicks, made, sent, saved, gallery, bad, refused>>
+
 (* Flow renders on Google's side, whether or not anyone still waits. *)
 Render(j) ==
-  /\ clicks[j] > 0 /\ ~made[j]
+  /\ clicks[j] > 0 /\ ~made[j] /\ j \notin refused
   /\ made' = [made EXCEPT ![j] = TRUE]
-  /\ UNCHANGED <<world, holder, cooling, known, status, active, step, clicks, saved, gallery, bad>>
+  /\ UNCHANGED <<world, holder, cooling, known, status, active, step, clicks, sent, saved, gallery, bad, refused>>
 
 (* Store the files of this press. A partial result can come with a refusal. *)
 Collect(j) ==
@@ -123,23 +168,23 @@ Collect(j) ==
   /\ step' = [step EXCEPT ![j] = "saving"] /\ holder' = None
   /\ saved' = [saved EXCEPT ![j] = TRUE]
   /\ \E c \in BOOLEAN : cooling' = (cooling \/ c) /\ known' = (known \/ c)
-  /\ UNCHANGED <<world, status, active, clicks, made, gallery>>
+  /\ UNCHANGED <<world, status, active, clicks, made, sent, gallery, refused>>
 
 (* The gallery write can fail without saying so. *)
 WriteGallery(j) ==
   /\ up /\ step[j] = "saving"
   /\ \E ok \in BOOLEAN : gallery' = [gallery EXCEPT ![j] = ok]
   /\ step' = [step EXCEPT ![j] = "written"]
-  /\ UNCHANGED <<world, holder, cooling, known, status, active, clicks, made, saved, bad>>
+  /\ UNCHANGED <<world, holder, cooling, known, status, active, clicks, made, sent, saved, bad, refused>>
 
 (* deliver() reads the gallery back before it says "completed". *)
 Complete(j) ==
   /\ up /\ step[j] = "written"
   /\ End(j, IF gallery[j] \/ Break = "trust-gallery" THEN "completed" ELSE "failed")
-  /\ UNCHANGED <<world, holder, cooling, known, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<world, holder, cooling, known, clicks, made, sent, saved, gallery, bad, refused>>
 
 (* flowStatuses: a row nobody follows is delivered if its files are stored, and
-   closed if not. It is never sent again. *)
+   fetched if Flow named them, and closed otherwise. It is never sent again. *)
 Poll(j) ==
   /\ up /\ status[j] \notin Terminal \cup {"new"} /\ j \notin active
   /\ Break # "no-recovery"
@@ -149,30 +194,33 @@ Poll(j) ==
      ELSE IF saved[j] /\ Break # "forget-saved"
      THEN /\ status' = [status EXCEPT ![j] = "completed"]
           /\ gallery' = [gallery EXCEPT ![j] = TRUE] /\ UNCHANGED <<active, step>>
+     ELSE IF sent[j]
+     THEN /\ active' = active \cup {j} /\ step' = [step EXCEPT ![j] = "fetching"]
+          /\ UNCHANGED <<status, gallery>>
      ELSE status' = [status EXCEPT ![j] = "failed"] /\ UNCHANGED <<active, step, gallery>>
-  /\ UNCHANGED <<world, holder, cooling, known, clicks, made, saved, bad>>
+  /\ UNCHANGED <<world, holder, cooling, known, clicks, made, sent, saved, bad, refused>>
 
 (* Never between the last look and the press: those are one step in the code. *)
 AskDisconnect ==
   /\ up /\ linked /\ ~asked /\ \A j \in Jobs : step[j] # "ready"
   /\ asked' = TRUE
-  /\ UNCHANGED <<up, win, holder, linked, cooling, known, priceUp, status, active, step, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<up, win, holder, linked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 (* It waits in the same queue, so a run already sent finishes first. *)
 Disconnect ==
   /\ up /\ asked /\ (Break = "no-lock" \/ holder = None)
   /\ bad' = IF holder # None THEN bad \cup {"two browsers"} ELSE bad
   /\ linked' = FALSE /\ win' = FALSE /\ asked' = FALSE
-  /\ UNCHANGED <<up, holder, cooling, known, priceUp, status, active, step, clicks, made, saved, gallery>>
+  /\ UNCHANGED <<up, holder, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, refused>>
 
 PriceRises ==
   /\ ~priceUp /\ \A j \in Jobs : step[j] # "ready"
   /\ priceUp' = TRUE
-  /\ UNCHANGED <<up, win, holder, linked, asked, cooling, known, status, active, step, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<up, win, holder, linked, asked, cooling, known, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 CoolingEnds ==
   /\ cooling /\ cooling' = FALSE /\ known' = FALSE
-  /\ UNCHANGED <<world, holder, status, active, step, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<world, holder, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 (* flowCredits: reads the credits in its own browser, in the same queue. It ends
    by itself, at its time limit, or because a run arrived. *)
@@ -181,32 +229,38 @@ StartRefresh ==
   /\ \A j \in Jobs : step[j] # "waiting"
   /\ bad' = IF holder # None THEN bad \cup {"two browsers"} ELSE bad
   /\ holder' = "refresh"
-  /\ UNCHANGED <<world, cooling, known, status, active, step, clicks, made, saved, gallery>>
+  /\ UNCHANGED <<world, cooling, known, status, active, step, clicks, made, sent, saved, gallery, refused>>
 
 EndRefresh ==
   /\ holder = "refresh" /\ holder' = None
-  /\ UNCHANGED <<world, cooling, known, status, active, step, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<world, cooling, known, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 Crash ==
   /\ up /\ up' = FALSE /\ holder' = None /\ active' = {} /\ asked' = FALSE
   /\ known' = (known /\ Break # "cooldown-in-memory")
   /\ step' = [j \in Jobs |-> "idle"]
-  /\ UNCHANGED <<win, linked, cooling, priceUp, status, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<win, linked, cooling, priceUp, status, clicks, made, sent, saved, gallery, bad, refused>>
 
 Restart ==
   /\ ~up /\ up' = TRUE
-  /\ UNCHANGED <<win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, saved, gallery, bad>>
+  /\ UNCHANGED <<win, holder, linked, asked, cooling, known, priceUp, status, active, step, clicks, made, sent, saved, gallery, bad, refused>>
 
 Advance(j) ==
-  Open(j) \/ CheckPrice(j) \/ Click(j) \/ Refused(j) \/ Collect(j) \/ WriteGallery(j) \/ Complete(j) \/ Poll(j)
+  Open(j) \/ CheckPrice(j) \/ Click(j) \/ Accept(j) \/ Refused(j) \/ Lose(j) \/ OpenFetch(j) \/ Fetch(j)
+  \/ GiveUp(j) \/ Collect(j) \/ WriteGallery(j) \/ Complete(j) \/ Poll(j)
 
 Next ==
   \/ OpenLogin \/ CloseLogin \/ AskDisconnect \/ Disconnect
   \/ PriceRises \/ CoolingEnds \/ Crash \/ Restart \/ StartRefresh \/ EndRefresh
-  \/ \E j \in Jobs : Submit(j) \/ Render(j) \/ Advance(j)
+  \/ \E j \in Jobs : Submit(j) \/ Render(j) \/ CheckAgain(j) \/ Advance(j)
 
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ WF_vars(Restart) /\ WF_vars(EndRefresh) /\ \A j \in Jobs : SF_vars(Advance(j))
+
+(* Each step that can go right does so in the end, and the person presses Check again. *)
+FetchSpec == FairSpec /\ WF_vars(Disconnect) /\ WF_vars(CloseLogin) /\ \A j \in Jobs :
+  /\ WF_vars(Render(j)) /\ SF_vars(OpenFetch(j)) /\ SF_vars(Fetch(j)) /\ SF_vars(CheckAgain(j))
+  /\ SF_vars(WriteGallery(j) /\ gallery'[j])
 
 OneBrowserPerProfile == ~(win /\ holder # None) /\ "two browsers" \notin bad
 AtMostOneClick == \A j \in Jobs : clicks[j] <= 1
@@ -215,10 +269,18 @@ NoClickWhileCooling == "cooling" \notin bad
 NoClickAbovePrice == "price" \notin bad
 OwnFilesOnly == "wrong file" \notin bad
 CompletedIsInGallery == \A j \in Jobs : status[j] = "completed" => gallery[j]
-DeliveredIsNotFailed == \A j \in Jobs : gallery[j] => status[j] # "failed"
+DeliveredIsNotFailed == \A j \in Jobs : gallery[j] /\ j \notin active => status[j] # "failed"
+
+(* The server may crash any number of times, but not forever. *)
+StaysUpInTheEnd == <>[]up
 
 (* Liveness: every submitted run reaches an end, also when the server crashes. *)
-EveryRunEnds == \A j \in Jobs : (status[j] = "queued") ~> (status[j] \in Terminal)
+EveryRunEnds == StaysUpInTheEnd => \A j \in Jobs : (status[j] = "queued") ~> (status[j] \in Terminal)
+
+(* Once Flow has named the files, they reach the gallery, whatever fails or
+   crashes on the way, unless Flow refuses or the person disconnects. *)
+PaidReachesGallery == StaysUpInTheEnd => \A j \in Jobs :
+  (step[j] = "clicked") ~> (gallery[j] \/ j \in refused \/ ~linked)
 
 (* Checked as violated on purpose: proves the model can deliver. *)
 NeverDelivers == \A j \in Jobs : ~(status[j] = "completed" /\ gallery[j])

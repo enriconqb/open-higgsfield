@@ -33,6 +33,11 @@ const ends = check("liveness", "none", ["EveryRunEnds"], live);
 report(ends.code === 0, `every run ends, 2 runs: ${states(ends)}`);
 const stuck = check("liveness-broken", "no-recovery", ["EveryRunEnds"], live);
 report(/Temporal properties were violated/.test(stuck.out), "without guard no-recovery: EveryRunEnds is violated, as expected");
+const fetch = { jobs: "j1, j2", spec: "FetchSpec", kind: "PROPERTIES" };
+const paid = check("paid", "none", ["PaidReachesGallery"], fetch);
+report(paid.code === 0, `every result Flow named reaches the gallery, 2 runs: ${states(paid)}`);
+const unnoted = check("paid-broken", "no-note", ["PaidReachesGallery"], fetch);
+report(/Temporal properties were violated/.test(unnoted.out), "without guard no-note: PaidReachesGallery is violated, as expected");
 const cases = [
   ["none", "NeverDelivers"],
   ["no-queue", "OneBrowserPerProfile"],
@@ -46,6 +51,7 @@ const cases = [
   ["any-new-file", "OwnFilesOnly"],
   ["trust-gallery", "CompletedIsInGallery"],
   ["forget-saved", "DeliveredIsNotFailed"],
+  ["check-again-stays-failed", "DeliveredIsNotFailed"],
 ];
 for (const [broken, invariant] of cases) {
   const { out } = check(`${broken}-${invariant}`, broken, [invariant]);

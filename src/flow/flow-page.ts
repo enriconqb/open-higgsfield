@@ -296,10 +296,18 @@ const RESULT_TIMEOUT_MS = { image: 4 * 60_000, video: 12 * 60_000 };
 /** Google image server suffixes for the original file. Without 15, a smaller copy is sent once Google has made one. */
 const IMAGE_FILE = "=s0";
 const VIDEO_FILE = "=m15";
-const DOWNLOAD_TRIES = 4;
+/* One connection to Google's file server can crawl or hang, so a file comes in parts:
+   several at once, and a failed part costs only itself. */
+const PART_BYTES = 256 * 1024;
+const PARTS_AT_ONCE = 6;
+const PART_TIMEOUT_MS = 30_000;
+const PART_TRIES = 6;
+const COLLECT_TIMEOUT_MS = 5 * 60_000;
 
 /** Flow answered with a reason, so nothing was made. */
 export class FlowRefusedError extends Error {}
+/** The project no longer has the files, so asking again cannot help. */
+export class FlowGoneError extends Error {}
 /** Vicend stopped before pressing Generate. The message is for the person. */
 export class FlowNotSubmittedError extends Error {}
 
@@ -310,9 +318,14 @@ export type FlowOrder = {
   prompt: string;
   maxCredits: number;
   beforeSubmit: () => Promise<void>;
+  /** Flow named what it will make. From here on the files can be fetched without another press. */
+  onSent: (sent: FlowSent) => void;
   /** Flow took the request, and with it the credits, and its settings are back as they were. */
   onAccepted: () => void;
 };
+
+/** What one press makes: enough to find it again in Flow. */
+export type FlowSent = { project: string; media: string[] };
 
 export type FlowDelivery = {
   files: Buffer[];
@@ -350,13 +363,45 @@ export async function generateInFlow(page: Page, order: FlowOrder): Promise<Flow
     const settingsBack = restore();
     restoring = settingsBack;
     /* A second tab opened before the settings are back would save the old ones over them. */
-    const { urls, refusal } = await results(() => void settingsBack.then(order.onAccepted));
-    const saved = await Promise.allSettled(urls.map((url) => download(page, url, order.model.surface === "video")));
-    const files = saved.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
-    if (files.length === 0) throw (saved[0] as PromiseRejectedResult).reason;
-    return { files, refusal };
+    const { urls, refusal } = await results((sent) => {
+      order.onSent(sent);
+      void settingsBack.then(order.onAccepted);
+    });
+    return { files: await downloadAll(page, urls, order.model.surface === "video", false), refusal };
   } finally {
     await (restoring ?? restore());
+  }
+}
+
+/** Fetches the files of an earlier press. Never presses Generate. With `partial`, some of a batch is enough. */
+export async function collectInFlow(
+  page: Page,
+  sent: FlowSent,
+  video: boolean,
+  partial: boolean,
+): Promise<FlowDelivery> {
+  const seen = watchMedia(page, sent.project);
+  await page.goto(`${ORIGIN}/project/${sent.project}?hl=en`, {
+    waitUntil: "domcontentloaded",
+    timeout: LOAD_TIMEOUT_MS,
+  });
+  const started = Date.now();
+  for (;;) {
+    const media = sent.media.map((id) => seen.get(id));
+    const urls = media.flatMap((one) => (one?.url ? [one.url] : []));
+    const refusal = media.find((one) => one?.refusal)?.refusal ?? null;
+    const waited = Date.now() - started;
+    const settled = media.every((one) => one?.url || one?.refusal);
+    if (urls.length && (settled || (partial && waited > COLLECT_TIMEOUT_MS))) {
+      return { files: await downloadAll(page, urls, video, partial), refusal };
+    }
+    if (settled && refusal) throw new FlowRefusedError(refusal);
+    /* The project's list has loaded and does not name them. */
+    if (seen.size > 0 && media.every((one) => !one) && waited > COLLECT_TIMEOUT_MS) {
+      throw new FlowGoneError("The Flow project no longer has this result");
+    }
+    if (waited > COLLECT_TIMEOUT_MS) throw new Error("Flow showed no result in time");
+    await page.waitForTimeout(500);
   }
 }
 
@@ -386,7 +431,7 @@ async function applySettings(page: Page, { model, settings }: FlowOrder): Promis
 async function submit(
   page: Page,
   order: FlowOrder,
-): Promise<(accepted: () => void) => Promise<{ urls: string[]; refusal: string | null }>> {
+): Promise<(accepted: (sent: FlowSent) => void) => Promise<{ urls: string[]; refusal: string | null }>> {
   const generate = button(page, "Start generation");
   await generate.and(page.locator(":enabled")).waitFor();
   await order.beforeSubmit();
@@ -399,13 +444,13 @@ async function submit(
       const media = press.media();
       if (media.length && !told) {
         told = true;
-        accepted();
+        accepted(press.sent());
       }
       const urls = media.flatMap((one) => (one.url ? [one.url] : []));
       const refusal = press.refusal() ?? media.find((one) => one.refusal)?.refusal ?? null;
       const settled = media.length > 0 && media.every((one) => one.url || one.refusal);
       const late = Date.now() > deadline;
-      if (urls.length && (settled || late)) return { urls, refusal };
+      if (urls.length && settled) return { urls, refusal };
       if (refusal && (settled || media.length === 0)) throw new FlowRefusedError(refusal);
       if (late) throw new Error("Flow showed no result in time");
       await page.waitForTimeout(500);
@@ -420,12 +465,35 @@ type PressMedia = { url: string | null; refusal: string | null };
  * request that carries the prompt names the media it will make, so an older file, or
  * one from another run in the same project, is never taken for this one.
  */
-function followPress(page: Page, prompt: string): { media: () => PressMedia[]; refusal: () => string | null } {
-  const project = /\/project\/([^/?]+)/.exec(page.url())?.[1];
+function followPress(
+  page: Page,
+  prompt: string,
+): { media: () => PressMedia[]; sent: () => FlowSent; refusal: () => string | null } {
+  const project = /\/project\/([^/?]+)/.exec(page.url())?.[1] ?? "";
   const ids = new Set<string>();
-  const seen = new Map<string, PressMedia>();
   let refusal: string | null = null;
+  /* Requests sent before the press cannot be its own, even when they answer later. */
+  const sent = new WeakSet<Request>();
+  page.on("request", (request) => sent.add(request));
+  const seen = watchMedia(page, project, (request, body, found) => {
+    if (!sent.has(request) || !carriesPrompt(request, prompt)) return;
+    for (const id of found.keys()) ids.add(id);
+    if (found.size === 0) refusal ??= refusalIn(body);
+  });
+  return {
+    media: () => [...ids].map((id) => seen.get(id)!),
+    sent: () => ({ project, media: [...ids] }),
+    refusal: () => refusal,
+  };
+}
 
+/** Keeps the newest state of every media item Flow tells its page about. */
+function watchMedia(
+  page: Page,
+  project: string,
+  onAnswer?: (request: Request, body: string, found: Map<string, PressMedia>) => void,
+): Map<string, PressMedia> {
+  const seen = new Map<string, PressMedia>();
   const read = async (response: Response) => {
     const request = response.request();
     if (request.method() !== "POST" || !request.url().includes("/batchexecute")) return;
@@ -434,17 +502,10 @@ function followPress(page: Page, prompt: string): { media: () => PressMedia[]; r
     for (const [id, media] of found) {
       if (!seen.get(id)?.url) seen.set(id, media);
     }
-    if (!carriesPrompt(request, prompt)) return;
-    for (const id of found.keys()) ids.add(id);
-    if (found.size === 0) refusal ??= refusalIn(body);
+    onAnswer?.(request, body, found);
   };
-  /* Requests sent before the press cannot be its own, even when they answer later. */
-  const sent = new WeakSet<Request>();
-  page.on("request", (request) => sent.add(request));
-  page.on("response", (response) => {
-    if (sent.has(response.request())) void read(response).catch(() => undefined);
-  });
-  return { media: () => [...ids].map((id) => seen.get(id)!), refusal: () => refusal };
+  page.on("response", (response) => void read(response).catch(() => undefined));
+  return seen;
 }
 
 const refusalIn = (text: string) => /PUBLIC_ERROR_[A-Z_]+/.exec(text)?.[0] ?? null;
@@ -460,7 +521,7 @@ function carriesPrompt(request: Request, prompt: string): boolean {
 }
 
 /** Flow lists media as [media id, project id, workflow id, …, details]. details[8] is [state], details[10] the file. */
-function mediaIn(body: string, project: string | undefined): Map<string, PressMedia> {
+function mediaIn(body: string, project: string): Map<string, PressMedia> {
   const READY = 3;
   const found = new Map<string, PressMedia>();
   for (const line of body.split("\n")) {
@@ -495,17 +556,70 @@ function visit(value: unknown, look: (value: unknown) => void): void {
   }
 }
 
+/** Every file, or with `partial` the ones that arrived. Throws when that leaves none. */
+async function downloadAll(page: Page, urls: string[], video: boolean, partial: boolean): Promise<Buffer[]> {
+  const saved = await Promise.allSettled(urls.map((url) => download(page, url, video)));
+  const files = saved.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
+  const failed = saved.find((one) => one.status === "rejected");
+  if (failed && (!partial || files.length === 0)) throw failed.reason;
+  return files;
+}
+
 /** Flow's own Download button hangs in this browser, so ask for the original by address. */
 async function download(page: Page, url: string, video: boolean): Promise<Buffer> {
+  const address = `${url}${video ? VIDEO_FILE : IMAGE_FILE}`;
+  const kind = video ? "video/" : "image/";
+  const first = await downloadPart(page, address, kind, 0);
+  const total = first.total;
+  if (first.bytes.byteLength === total) return first.bytes;
+  const parts = [first.bytes];
+  let next = 1;
+  const count = Math.ceil(total / PART_BYTES);
+  const worker = async () => {
+    while (next < count) {
+      const index = next;
+      next += 1;
+      parts[index] = (await downloadPart(page, address, kind, index)).bytes;
+    }
+  };
+  await Promise.all(Array.from({ length: PARTS_AT_ONCE }, worker));
+  const file = Buffer.concat(parts);
+  if (file.byteLength !== total) throw new Error(`Flow sent ${file.byteLength} of ${total} bytes`);
+  return file;
+}
+
+async function downloadPart(
+  page: Page,
+  address: string,
+  kind: string,
+  index: number,
+): Promise<{ bytes: Buffer; total: number }> {
+  const start = index * PART_BYTES;
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const response = await page.request.get(`${url}${video ? VIDEO_FILE : IMAGE_FILE}`, { timeout: 120_000 });
-      const type = response.headers()["content-type"] ?? "";
-      if (response.ok() && type.startsWith(video ? "video/" : "image/")) return await response.body();
-      throw new Error(`Flow answered ${response.status()} ${type} for the finished file`);
+      const response = await page.request.get(address, {
+        headers: { Range: `bytes=${start}-${start + PART_BYTES - 1}` },
+        timeout: PART_TIMEOUT_MS,
+      });
+      const { "content-type": type = "", "content-range": range = "" } = response.headers();
+      if (!response.ok() || !type.startsWith(kind)) {
+        throw new Error(`Flow answered ${response.status()} ${type} for the finished file`);
+      }
+      const bytes = await response.body();
+      if (bytes.byteLength === 0) throw new Error("Flow sent an empty file");
+      /* Without a range the answer is the whole file. */
+      if (response.status() !== 206) {
+        if (index > 0) throw new Error("Flow stopped sending the file in parts");
+        return { bytes, total: bytes.byteLength };
+      }
+      const [, from, to, size] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range) ?? [];
+      if (Number(from) !== start || bytes.byteLength !== Number(to) - start + 1) {
+        throw new Error(`Flow sent the wrong part of the file (${range})`);
+      }
+      return { bytes, total: Number(size) };
     } catch (caught) {
-      if (attempt === DOWNLOAD_TRIES) throw caught;
-      await page.waitForTimeout(2_000 * attempt);
+      if (attempt === PART_TRIES) throw caught;
+      await page.waitForTimeout(1_000 * attempt);
     }
   }
 }

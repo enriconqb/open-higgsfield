@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Page } from "playwright-core";
@@ -335,13 +335,13 @@ export async function flowCredits(userId: number): Promise<number | null> {
   return account && (phase === "connected" || phase === "checking") ? account.credits : null;
 }
 
-/** A file kept beside the profile. Disconnect deletes it. */
+/** A file kept beside the profile. Disconnect deletes it, except the `sent-` notes. */
 export function flowUserFile(userId: number, name: string): string {
   return path.join(userDir(userId), name);
 }
 
 /** Deletes the stored Google session from this PC. A run already sent finishes first; waiting runs do not start. */
-export async function disconnectFlow(userId: number): Promise<FlowConnection> {
+export async function disconnectFlow(userId: number, forget = false): Promise<FlowConnection> {
   const entry = await entryFor(userId);
   entry.disconnecting = true;
   return serial(entry, async () => {
@@ -352,7 +352,12 @@ export async function disconnectFlow(userId: number): Promise<FlowConnection> {
         execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve());
       });
     }
-    await rm(userDir(userId), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    /* Notes of paid results stay, so signing in again can still fetch them. */
+    const names = forget ? ["."] : await readdir(userDir(userId)).catch(() => [] as string[]);
+    for (const name of names) {
+      if (name.startsWith("sent-")) continue;
+      await rm(path.join(userDir(userId), name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    }
     return (entry.connection = connection("not_connected"));
   }).finally(() => {
     entry.disconnecting = false;
