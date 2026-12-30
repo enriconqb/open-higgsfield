@@ -14,6 +14,9 @@ import type { GenerationStatus, QueuedGeneration, StatusResult } from "@/generat
 import { ActionError } from "@/lib/action-result";
 
 import { doubtFlowBalance, flowUserFile, hasImageRights, keepFlowBalance, readFlowConnection, withFlowPage } from "./connection";
+import { helperIsLive } from "./helper-auth";
+import { readHelperJob, writeHelperJob } from "./helper-jobs";
+import { flowBrowserOnServer } from "./host";
 import {
   collectInFlow,
   FlowGoneError,
@@ -129,6 +132,27 @@ export async function submitFlowGeneration(
     settings,
     teamId,
   });
+  if (!flowBrowserOnServer()) {
+    if (!(await helperIsLive(userId))) {
+      throw new ActionError("Start the Flow helper on this Windows PC, then generate again.");
+    }
+    await writeHelperJob({
+      requestId,
+      userId,
+      model,
+      settings,
+      prompt,
+      maxCredits,
+      attachments: attachments.map((item) => ({
+        role: item.role,
+        name: item.name,
+        mimeType: item.mimeType,
+        base64: item.buffer.toString("base64"),
+      })),
+      claimed: false,
+    });
+    return { requestId, status: "queued", statusUrl: "", cancelUrl: "" };
+  }
   runs.active.add(requestId);
   void runJob(userId, requestId, { model, settings, prompt, maxCredits, attachments })
     .catch((caught) => console.error("[flow] run could not be closed", { requestId, caught }))
@@ -149,7 +173,9 @@ export async function flowStatuses(userId: number, requestIds: string[]): Promis
         const { images, video } = parseJobResult(job.result);
         if (images?.length || video) job = await deliver(job);
         else if (await readSent(userId, requestId)) followSent(job);
-        else job = await fail(job, LOST);
+        else if (!flowBrowserOnServer() && (await readHelperJob(userId, requestId))) {
+          /* The helper still holds this run. */
+        } else job = await fail(job, LOST);
       }
       return { requestId, status: statusOf(job) };
     }),
@@ -265,6 +291,22 @@ async function collect(
     }
   }
   throw last;
+}
+
+/** Helper finished a run on the person's PC. The files land in the same gallery path. */
+export async function finishHelperJob(
+  userId: number,
+  requestId: string,
+  delivery: { files: Buffer[]; refusal: string | null } | { error: string; submitted: boolean },
+): Promise<void> {
+  const job = await findApiJob(requestId);
+  if (!job || job.user_id !== userId) throw new ActionError("Unknown Google Flow run");
+  if ("error" in delivery) {
+    await fail(job, delivery.error);
+    return;
+  }
+  if (delivery.refusal?.includes(UNUSUAL)) await startCooling(userId);
+  await finish(userId, requestId, delivery);
 }
 
 async function finish(userId: number, requestId: string, delivery: FlowDelivery): Promise<void> {

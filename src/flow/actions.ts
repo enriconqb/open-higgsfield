@@ -6,6 +6,14 @@ import { ActionError, run, type ActionResult } from "@/lib/action-result";
 import type { FlowConnection } from "./connect-types";
 import { fetchLeftResults } from "./generate";
 import { agreeToImageRights, hasImageRights, checkFlowSession, disconnectFlow, openFlowLogin, readFlowConnection } from "./connection";
+import { flowBrowserOnServer } from "./host";
+
+export async function readFlowUsesHelper(): Promise<ActionResult<boolean>> {
+  return run(async () => {
+    await requireActiveUser();
+    return !flowBrowserOnServer();
+  });
+}
 
 export async function readMyFlowConnection(): Promise<ActionResult<FlowConnection>> {
   return run(async () => readFlowConnection((await requireActiveUser()).id));

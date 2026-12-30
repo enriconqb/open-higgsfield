@@ -32,12 +32,16 @@ _Avoid_: Vicend credits, team credits, OpenRouter cost, API credits
 A generate that spends **Flow credits** by operating that person's own **Google Flow** session.
 _Avoid_: Google API path, proxy, hidden browser
 
+**Flow helper**:
+The program on a person's Windows PC that holds their **Google Flow** session when Vicend itself runs on another machine.
+_Avoid_: local agent, desktop app, Chrome extension
+
 **OpenRouter path**:
 A generate that uses the saved platform key, as the studio does today.
 _Avoid_: default generate, API generate
 
 **Connect Google Flow**:
-Linking a Vicend user's own Google account so the studio can operate that **Google Flow** session.
+Linking a Vicend user's own Google account so the studio can operate that **Google Flow** session. On a Windows PC that is not the Vicend server, the **Flow helper** holds that session.
 _Avoid_: Login with Google, Google OAuth login
 
 **Attachment**:

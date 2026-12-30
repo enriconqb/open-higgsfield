@@ -6,10 +6,11 @@ import type { Page } from "playwright-core";
 
 import { flowRoles, installFlowModels } from "@/generation/catalog/flow";
 
+import { findFlowBrowser } from "./browser-path";
 import type { FlowAccount, FlowBalance, FlowConnection } from "./connect-types";
 import { openFlowHome, readFlowAccount, readFlowBalance } from "./flow-page";
+import { flowBrowserOnServer } from "./host";
 
-const EDGE_BINARY = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
 const FLOW_URL = "https://flow.google.com/";
 /** Longer than any run. A stuck page must not hold the profile for good. */
 const BROWSER_LIMIT_MS = 20 * 60_000;
@@ -17,7 +18,7 @@ const BROWSER_LIMIT_MS = 20 * 60_000;
 const CREDITS_FRESH_MS = 5 * 60_000;
 const REFRESH_LIMIT_MS = 20_000;
 const REFRESH_PAUSE_MS = 60_000;
-const PROFILE_ROOT = path.join(process.cwd(), ".flow-profiles");
+const PROFILE_ROOT = process.env.FLOW_PROFILE_ROOT?.trim() || path.join(process.cwd(), ".flow-profiles");
 
 type Entry = {
   connection: FlowConnection;
@@ -209,9 +210,11 @@ async function openSignedIn<T>(
   /** Gets a way to close the browser early, as soon as it is open. */
   onOpen?: (stop: () => void) => void,
 ): Promise<T | null> {
+  const executablePath = await findFlowBrowser();
+  if (!executablePath) throw new Error("Microsoft Edge or Google Chrome was not found on this PC");
   const { chromium } = await import("playwright-core");
   const context = await chromium.launchPersistentContext(profileDir(userId), {
-    channel: "msedge",
+    executablePath,
     headless: true,
     chromiumSandbox: true,
   });
@@ -242,12 +245,19 @@ export async function openFlowLogin(userId: number): Promise<FlowConnection> {
   const entry = await entryFor(userId);
   return serial(entry, async () => {
     if (entry.loginPid) return entry.connection;
-    if (!(await exists(EDGE_BINARY))) {
-      return (entry.connection = connection("failed", `Microsoft Edge was not found at ${EDGE_BINARY}`));
+    if (!flowBrowserOnServer()) {
+      return (entry.connection = connection(
+        "failed",
+        "Connect Google Flow from a Windows PC with the Flow helper running.",
+      ));
+    }
+    const browser = await findFlowBrowser();
+    if (!browser) {
+      return (entry.connection = connection("failed", "Microsoft Edge or Google Chrome was not found on this PC"));
     }
     await mkdir(profileDir(userId), { recursive: true });
     const child = spawn(
-      EDGE_BINARY,
+      browser,
       [
         `--user-data-dir=${profileDir(userId)}`,
         "--no-first-run",
@@ -263,7 +273,7 @@ export async function openFlowLogin(userId: number): Promise<FlowConnection> {
       child.once("spawn", () => resolve(true));
       child.once("error", () => resolve(false));
     });
-    if (!started || !child.pid) return (entry.connection = connection("failed", "Edge could not start"));
+    if (!started || !child.pid) return (entry.connection = connection("failed", "The browser could not start"));
     child.unref();
     await writeFile(pidFile(userId), String(child.pid), "utf8");
     watchLogin(userId, entry, child.pid);
@@ -273,8 +283,25 @@ export async function openFlowLogin(userId: number): Promise<FlowConnection> {
 
 export async function checkFlowSession(userId: number): Promise<FlowConnection> {
   const entry = await entryFor(userId);
+  if (!flowBrowserOnServer()) return entry.connection;
   return serial(entry, async () => {
     if (!entry.loginPid && (await exists(profileDir(userId)))) await checkUnlocked(userId, entry);
+    return entry.connection;
+  });
+}
+
+/** Helper mode: the Windows PC already read Flow. The server only stores that result. */
+export async function saveHelperConnection(userId: number, next: FlowConnection): Promise<FlowConnection> {
+  const entry = await entryFor(userId);
+  return serial(entry, async () => {
+    if (next.account) {
+      await mkdir(userDir(userId), { recursive: true });
+      await writeFile(accountFile(userId), JSON.stringify(next.account), "utf8");
+      installFlowModels(next.account.models);
+    } else if (next.phase === "not_connected") {
+      await rm(accountFile(userId), { force: true });
+    }
+    entry.connection = next;
     return entry.connection;
   });
 }
@@ -325,7 +352,7 @@ export async function flowCredits(userId: number): Promise<number | null> {
     if (entry.runs > 0 || Date.now() < entry.refreshAfter) return false;
     return !(Date.now() - Date.parse(account.creditsAt) < CREDITS_FRESH_MS);
   };
-  if (old()) {
+  if (old() && flowBrowserOnServer()) {
     await serial(entry, async () => {
       /* Another tab or a run may have read them while this waited. */
       if (!old()) return;
@@ -365,7 +392,7 @@ export async function disconnectFlow(userId: number, forget = false): Promise<Fl
   return serial(entry, async () => {
     const pid = entry.loginPid;
     entry.loginPid = null;
-    if (pid) {
+    if (pid && flowBrowserOnServer()) {
       await new Promise<void>((resolve) => {
         execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve());
       });
