@@ -1,5 +1,7 @@
 # Pasang Vicend sebagai connector Claude
 
+Klien MCP lain memakai langkah umum di [panduan MCP](./panduan-mcp.md). Halaman ini hanya untuk claude.ai.
+
 Gambar di bawah diambil dari studio yang sedang login (workspace Tester). Langkah di claude.ai mengikuti [panduan custom connector Anthropic](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). Layar claude.ai tidak difoto di sini karena butuh akun Claude Anda, dan host `localhost` tidak bisa dijangkau Anthropic.
 
 Ganti `http://localhost:3000` dengan URL publik Vicend Anda. Claude hanya menerima `https` di port 443.
@@ -12,13 +14,13 @@ Klik nama akun di kanan atas, lalu **API tokens**.
 
 ![Menu akun, pilih API tokens](claude-plugin/01-menu-akun.png)
 
-## 2. Salin URL connector
+## 2. Salin MCP URL
 
-Di panel API tokens, salin **Claude connector URL**. Contoh lokal `http://localhost:3000/mcp`. Di server publik bentuknya `https://domain-anda/mcp`.
+Di panel API tokens, salin **MCP URL**. Contoh lokal `http://localhost:3000/mcp`. Di server publik bentuknya `https://domain-anda/mcp`. Model Google Flow tidak ada di daftar MCP. Connect Google Flow tetap di studio.
 
 Tombol **Generate Token** dan **Existing** ada di bawah alamat itu.
 
-![Panel token dengan URL connector](claude-plugin/02-panel-token.png)
+![Panel token dengan MCP URL](claude-plugin/02-panel-token.png)
 
 ## 3. Buat token
 
@@ -56,6 +58,6 @@ Nyalakan connector Vicend pada chat. Minta Claude, berurutan:
 2. `vicend_generate` dengan `model` dan `prompt`.
 3. `vicend_job` dengan `requestId` sampai status selesai atau gagal.
 
-Job tercatat di akun pemilik token dan di workspace yang aktif saat token dibuat. Cek di galeri dan halaman Usage Vicend.
+Job tercatat di akun pemilik token dan di workspace yang aktif saat token dibuat. Cek di galeri dan halaman Usage Vicend. Generate MCP memakai kunci platform. Model `google-flow/...` tidak bisa dipanggil dari Claude.
 
 `vicend_whoami` menjawab username, label token, dan workspace.

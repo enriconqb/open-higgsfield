@@ -40,6 +40,14 @@ _Avoid_: local agent, desktop app, Chrome extension
 A generate that uses the saved platform key, as the studio does today.
 _Avoid_: default generate, API generate
 
+**API token**:
+A Vicend secret a person mints so a machine client can generate without a studio login.
+_Avoid_: API key, platform key, password
+
+**MCP**:
+The Vicend remote tool server at `/mcp`. A client that speaks MCP sends an **API token** and can list models, start a generate on the **OpenRouter path**, and read the job.
+_Avoid_: plugin, Claude connector, remote studio
+
 **Connect Google Flow**:
 Linking a Vicend user's own Google account so the studio can operate that **Google Flow** session. On a Windows PC that is not the Vicend server, the **Flow helper** holds that session.
 _Avoid_: Login with Google, Google OAuth login

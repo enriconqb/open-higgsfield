@@ -204,9 +204,9 @@ export function ApiTokensPanel({ onClose }: { onClose: () => void }) {
         <div>
           <div id="ohf-tokens-title" className="ohf-keys-title">API tokens</div>
           <p className="ohf-keys-copy">
-            A token lets Claude, OpenMontage, or a script start generations on this account. It spends
-            the platform key saved here. Jobs land in the workspace that is active when you create the
-            token. The token is shown once. Current workspace: {workspaceName}.
+            A token lets an MCP client, OpenMontage, or a script start generations on this account. It
+            spends the platform key saved here. Jobs land in the workspace that is active when you
+            create the token. The token is shown once. Current workspace: {workspaceName}.
           </p>
         </div>
         <button type="button" className="ohf-icon-btn" aria-label="Close" onClick={onClose}>
@@ -215,11 +215,13 @@ export function ApiTokensPanel({ onClose }: { onClose: () => void }) {
       </div>
 
       <div className="ohf-token-endpoint">
-        <div className="ohf-token-endpoint-label">Claude connector URL</div>
+        <div className="ohf-token-endpoint-label">MCP URL</div>
         <code className="ohf-token-code">{`${baseUrl}/mcp`}</code>
         <p className="ohf-keys-copy">
-          In Claude, add a custom connector with that URL, choose no sign-in, and set header
-          Authorization to Bearer plus the token. Claude must reach this host on HTTPS port 443.
+          Point an MCP client at that URL, choose no sign-in, and set header Authorization to Bearer
+          plus the token. Tools are vicend_whoami, vicend_list_models, vicend_generate, and
+          vicend_job. Google Flow models stay in the studio. A remote client must reach this host on
+          HTTPS port 443.
         </p>
       </div>
 

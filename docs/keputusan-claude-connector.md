@@ -19,7 +19,7 @@ Sumber: [Authentication for connectors](https://claude.com/docs/connectors/build
 | --- | --- |
 | Satu route `POST /mcp`, tanpa paket SDK | Protokol yang Claude pakai hanya initialize, tools/list, tools/call, ping, dan notifikasi. SDK menambah dependency tanpa mengubah perilaku. |
 | Tanpa session MCP | Token Bearer sudah identitas. Session id kedua tidak mengubah pencatatan job. |
-| `initialize` dan `tools/list` tanpa token | Claude bisa mengenali URL sebelum header diuji. Generate tetap menolak tanpa token. |
+| `initialize` dan `tools/list` tanpa token | Claude bisa mengenali URL sebelum header diuji. Setiap `tools/call` menolak tanpa token. |
 | Generate memakai `submitGeneration` yang sama dengan `POST /api/v1/generate` | Satu jalur katalog, kuota, job, galeri, dan usage. |
 | Token baru menyimpan `team_id` workspace yang aktif saat dibuat | Kolom sudah ada di migrasi `012_teams.sql`. Token lama tetap `NULL` (personal). |
 | Usage dan galeri API memakai `team_id` token, bukan cookie | Claude tidak punya sesi browser. |
@@ -37,6 +37,8 @@ Sumber: [Authentication for connectors](https://claude.com/docs/connectors/build
 7. Minta Claude memakai tool `vicend_list_models`, `vicend_generate`, lalu `vicend_job`.
 
 Tool: `vicend_whoami`, `vicend_list_models`, `vicend_generate`, `vicend_job`.
+
+Generate MCP memakai kunci platform OpenRouter atau Higgsfield. Model Google Flow tidak masuk `vicend_list_models`. Connect Google Flow tetap di studio.
 
 ## Yang belum
 
