@@ -6353,6 +6353,13 @@ a.ohf-key-link {
   opacity: 0.5;
 }
 
+a.ohf-token-ghost {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
 .ohf-token-actions {
   display: flex;
   gap: 8px;

@@ -11,7 +11,7 @@ import {
   listApiTokensAction,
   revokeApiTokenAction,
 } from "@/auth/actions";
-import { configuredBasePath } from "@/base-path";
+import { configuredBasePath, withBasePath } from "@/base-path";
 import { unwrap } from "@/lib/action-result";
 
 import { CloseIcon } from "./icons";
@@ -223,6 +223,15 @@ export function ApiTokensPanel({ onClose }: { onClose: () => void }) {
           vicend_job. Google Flow models stay in the studio. A remote client must reach this host on
           HTTPS port 443.
         </p>
+        <div className="ohf-token-fresh-actions">
+          <a
+            className="ohf-token-ghost"
+            href={withBasePath("/cara-pakai-MCP-vicend.md")}
+            download="cara-pakai-MCP-vicend.md"
+          >
+            Download cara pakai MCP
+          </a>
+        </div>
       </div>
 
       {apiBase && (
