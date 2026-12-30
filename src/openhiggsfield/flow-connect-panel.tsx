@@ -14,7 +14,7 @@ import {
   readMyFlowConnection,
 } from "@/flow/actions";
 import type { FlowAccount, FlowConnection, FlowConnectionPhase } from "@/flow/connect-types";
-import { helperFetch, isPhoneBrowser } from "@/flow/helper-client";
+import { helperFetch, isPhoneBrowser, loopbackPermission } from "@/flow/helper-client";
 import type { Surface } from "@/generation/catalog";
 import { unwrap, type ActionResult } from "@/lib/action-result";
 
@@ -115,9 +115,14 @@ export function FlowConnectPanel() {
     let live = true;
     const read = () => {
       const fromHelper = usesHelper
-        ? pairHelper()
-            .then(() => helperFetch("/connection"))
-            .then(async (response) => {
+        ? loopbackPermission()
+            .then(async (permission) => {
+              if (permission !== "granted" && !paired.current) {
+                setHelperReady(false);
+                return readMyFlowConnection().then(unwrap);
+              }
+              await pairHelper();
+              const response = await helperFetch("/connection");
               if (!response.ok) throw new Error("Start the Flow helper on this Windows PC.");
               setHelperReady(true);
               return (await response.json()) as FlowConnection;
@@ -169,6 +174,8 @@ export function FlowConnectPanel() {
       }
       paired.current = false;
     }
+    const health = await helperFetch("/health");
+    if (!health.ok) throw new Error("Start the Flow helper on this Windows PC.");
     const session = await fetch(apiUrl("/api/studio/flow-helper/session"), { method: "POST" });
     if (!session.ok) throw new Error("Sign in to Vicend first.");
     const body = (await session.json()) as { token?: string; userId?: number };
@@ -195,7 +202,11 @@ export function FlowConnectPanel() {
       if (!response.ok) return { ok: false, error: body.error ?? "The Flow helper did not respond." };
       return { ok: true, data: body };
     } catch (caught) {
-      return { ok: false, error: caught instanceof Error ? caught.message : "The Flow helper did not respond." };
+      const message = caught instanceof Error ? caught.message : "The Flow helper did not respond.";
+      if (/failed to fetch|networkerror|load failed/i.test(message)) {
+        return { ok: false, error: "Start the Flow helper on this Windows PC, then allow loopback access if the browser asks." };
+      }
+      return { ok: false, error: message };
     }
   }
 
@@ -237,7 +248,7 @@ export function FlowConnectPanel() {
       )}
       {usesHelper && !phone && !helperReady && (
         <p className="ohf-keys-copy">
-          Start the Flow helper on this PC, then press Sign in.{" "}
+          Start the Flow helper on this PC, then press Sign in. The browser may ask to allow loopback access.{" "}
           <a href={apiUrl("/api/studio/flow-helper/download")}>Download the helper starter</a>
         </p>
       )}

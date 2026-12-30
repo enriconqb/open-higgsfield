@@ -17,6 +17,7 @@ export async function GET(): Promise<Response> {
     "echo 2. In the Vicend folder on this PC, run: pnpm install",
     "echo 3. Run: pnpm flow:helper",
     "echo 4. Keep that window open, then return to Connect Google Flow.",
+    "echo 5. Press Sign in with browser and allow loopback access if Edge asks.",
     "pause",
     "",
   ].join("\r\n");
