@@ -2,7 +2,7 @@
 
 Vicend punya server MCP di `/mcp`. Klien yang mendukung remote MCP bisa daftar model, mulai generate, dan membaca job tanpa membuka studio.
 
-Generate MCP memakai **OpenRouter path**. Model Google Flow tidak masuk daftar. Connect Google Flow, galeri, tim, dan pengaturan akun tetap di studio.
+Generate MCP memakai kunci platform tersimpan (OpenRouter atau Higgsfield). Model Google Flow tidak masuk daftar. Connect Google Flow, galeri, tim, dan pengaturan akun tetap di studio.
 
 ## Yang dibutuhkan
 

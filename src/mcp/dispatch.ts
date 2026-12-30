@@ -82,8 +82,10 @@ export async function handleMcp(request: Request, message: Rpc): Promise<{ http:
       const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
       const name = typeof params.name === "string" ? params.name : "";
       const tool = TOOLS.find((item) => item.name === name);
-      await requireApiIdentity(request, tool?.scope ?? "read");
-      if (!tool) return { http: 200, body: ok(id, toolError(`Unknown tool: ${name}`)) };
+      if (!tool) {
+        await requireApiIdentity(request, "read");
+        return { http: 200, body: ok(id, toolError(`Unknown tool: ${name}`)) };
+      }
       const args = (params.arguments ?? {}) as Record<string, unknown>;
       const text = await callTool(request, tool.name, tool.scope, args);
       return { http: 200, body: ok(id, { content: [{ type: "text", text }], isError: false }) };
