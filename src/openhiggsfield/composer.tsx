@@ -1,12 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
+import { withBasePath } from "@/base-path";
 import { openRouterCapabilities, openRouterQuote } from "@/generation/actions";
 import { overlayModel, snapSettings } from "@/generation/capabilities";
 import type { OpenRouterCaps } from "@/generation/capabilities";
-import { parseSettings } from "@/generation/catalog";
+import {
+  attachedItems,
+  attachedMentions,
+  flowAttachmentProblem,
+  flowCreditsFor,
+  hasAttachmentModes,
+  inAttachmentMode,
+  isFlowModel,
+  parseSettings,
+} from "@/generation/catalog";
+import { agreeFlowImageRights, readFlowImageRights } from "@/flow/actions";
 import { estimateUsd, formatUsd } from "@/generation/estimate";
 import type { OpenRouterQuote } from "@/generation/estimate";
 import type { ModelEntry, Surface } from "@/generation/catalog";
@@ -78,8 +89,9 @@ function popoverWidth(id: string, model: ModelEntry): number {
 
 export function Composer({
   surface,
-  model,
+  model: entry,
   keyKind,
+  flowModels,
   generating,
   error,
   focusNonce,
@@ -98,6 +110,7 @@ export function Composer({
   surface: Surface;
   model: ModelEntry;
   keyKind: KeyProvider | null;
+  flowModels: readonly ModelEntry[] | null;
   generating: boolean;
   error: string | null;
   focusNonce: number;
@@ -119,14 +132,19 @@ export function Composer({
   onError: (message: string | null) => void;
   onGenerate: (costUsd?: number) => void;
 }) {
+  const attachmentMode = useActive((state) => state.attachmentMode);
+  const setAttachmentMode = useActive((state) => state.setAttachmentMode);
+  const model = useMemo(() => inAttachmentMode(entry, attachmentMode), [attachmentMode, entry]);
   const setModel = useActive((state) => state.setModel);
   const batch = useActive((state) => state.batch);
   const setBatch = useActive((state) => state.setBatch);
   const prompt = storesFor(surface).prompt();
   const settings = useSettings();
+  const flow = isFlowModel(model.id);
+  const openRouter = keyKind === "openrouter" && !flow;
   const [caps, setCaps] = useState<OpenRouterCaps | null>(null);
   useEffect(() => {
-    if (keyKind !== "openrouter") {
+    if (!openRouter) {
       setCaps(null);
       return;
     }
@@ -142,12 +160,12 @@ export function Composer({
     return () => {
       live = false;
     };
-  }, [keyKind, model.id]);
-  const tuned = keyKind === "openrouter" ? overlayModel(model, caps) : model;
+  }, [openRouter, model.id]);
+  const tuned = openRouter ? overlayModel(model, caps) : model;
   const rawSettings = settings.byModel[model.id] ?? {};
   const snapped = snapSettings(tuned, rawSettings);
   useEffect(() => {
-    if (keyKind !== "openrouter" || !caps) return;
+    if (!openRouter || !caps) return;
     const next = snapSettings(overlayModel(model, caps), settings.byModel[model.id] ?? {});
     const current = settings.byModel[model.id] ?? {};
     const patch: Record<string, unknown> = {};
@@ -155,9 +173,10 @@ export function Composer({
       if (next[key] !== current[key]) patch[key] = next[key];
     }
     if (Object.keys(patch).length > 0) settings.set(model.id, patch);
-  }, [caps, keyKind, model, settings]);
+  }, [caps, openRouter, model, settings]);
   const values = parseSettings(tuned, snapped);
   const tray = useMediaTray(model, onError);
+  const attached = useMemo(() => attachedItems(model, tray.items), [model, tray.items]);
 
   /* An edit keeps the clip it is handed, so that clip's own length is the only
      sensible default for its output duration — the provider's own fallback is
@@ -214,19 +233,46 @@ export function Composer({
   /* A run in flight is not a lock: it holds its own tile in the grid, so the
      only thing that can stop a press is having nothing to say. */
   useEffect(() => {
-    const next = syncPromptMentions(prompt.text, prompt.mentions ?? [], tray.items);
+    const next = syncPromptMentions(prompt.text, prompt.mentions ?? [], attached);
     if (next.text === prompt.text && sameMentionList(prompt.mentions ?? [], next.mentions)) return;
     prompt.restore(next.text, next.mentions);
-  }, [prompt, tray.items]);
+  }, [prompt, attached]);
 
   const mentionPreview = resolvePromptMentions({
     text: prompt.text,
-    catalog: prompt.mentions ?? [],
+    catalog: attachedMentions(model, prompt.mentions ?? [], attached),
     roles: tuned.roles,
-    existing: tray.items,
+    existing: attached,
   });
-  const mentionOptions = mentionAt ? mentionChoices(tray.items, mentionAt.query) : [];
-  const disabled = mentionPreview.text.trim().length === 0;
+  const mentionOptions = mentionAt ? mentionChoices(attached, mentionAt.query) : [];
+  /* Google asks this once per account, before the first picture. */
+  const [imageRights, setImageRights] = useState<boolean | null>(null);
+  const sendsImages = flow && attached.length > 0;
+  useEffect(() => {
+    if (!sendsImages || imageRights !== null) return;
+    let live = true;
+    void readFlowImageRights()
+      .then(unwrap)
+      .then((agreed) => live && setImageRights(agreed))
+      .catch(() => live && setImageRights(false));
+    return () => {
+      live = false;
+    };
+  }, [imageRights, sendsImages]);
+  /* Disconnecting in another tab forgets the answer, so look again when the person comes back. */
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === "visible") setImageRights(null);
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, []);
+  const blocked =
+    mentionPreview.text.trim().length === 0
+      ? "Write a prompt first"
+      : (flowAttachmentProblem(model, attached) ??
+        (sendsImages && !imageRights ? "Confirm your rights to these images first" : null));
+  const disabled = blocked !== null;
 
   /* One batch control, two mechanisms. A model that declares its own
      results-per-request gets that setting written; the rest are submitted once
@@ -237,7 +283,7 @@ export function Composer({
   const batchValue = native ? Number(values[native.key]) || counts[0]! : batch;
   const [quote, setQuote] = useState<OpenRouterQuote | null>(null);
   useEffect(() => {
-    if (keyKind !== "openrouter") {
+    if (!openRouter) {
       setQuote(null);
       return;
     }
@@ -253,7 +299,7 @@ export function Composer({
     return () => {
       live = false;
     };
-  }, [keyKind, model.id]);
+  }, [openRouter, model.id]);
   const videoUrls = tray.items.filter((item) => item.role === "video").map((item) => item.url);
   const [clipLengths, setClipLengths] = useState<Record<string, number>>({});
   useEffect(() => {
@@ -284,7 +330,7 @@ export function Composer({
     },
     { images: 0, videos: 0, audios: 0 },
   );
-  const estimate = quote
+  const estimate = openRouter && quote
     ? estimateUsd(quote, {
         resolution: typeof values.resolution === "string" ? values.resolution : undefined,
         aspectRatio: typeof values.aspectRatio === "string" ? values.aspectRatio : undefined,
@@ -298,6 +344,19 @@ export function Composer({
         characters: prompt.text.length,
       })
     : null;
+  /* A model with its own count already has it in the price. The rest are
+     submitted once per result, so a press costs the studio batch. */
+  const flowWanted = useActive((state) => state.flow);
+  const flowMissing =
+    flowWanted && surface !== "audio" && !flow && flowModels && !flowModels.some((entry) => entry.surface === surface);
+  const perSubmit = flow ? flowCreditsFor(model, values) : null;
+  const credits = perSubmit === null ? null : perSubmit * (native ? 1 : batch);
+  const price =
+    credits !== null
+      ? ` ${credits.toLocaleString("en-US")} ${credits === 1 ? "credit" : "credits"}`
+      : estimate !== null
+        ? ` ${formatUsd(estimate)}`
+        : "";
   const settingKeys = Object.keys(tuned.settings).filter((key) => key !== native?.key);
 
   function setBatchValue(next: number) {
@@ -419,7 +478,7 @@ export function Composer({
   const attachLabel = tray.allFull ? "Change the inputs" : "Add an input";
   const settingKey = overlay?.startsWith(SETTING) ? overlay.slice(SETTING.length) : null;
   const generateLabel = batchValue > 1 ? `Generate ${batchValue} results` : "Generate";
-  const generateTip = disabled ? "Write a prompt first" : `${generateLabel} · ${shortcut ?? "⌘↵"}`;
+  const generateTip = blocked ?? `${generateLabel} · ${shortcut ?? "⌘↵"}`;
 
   return (
     <div className="ohf-dock" ref={dockRef} data-selecting={selecting}>
@@ -467,6 +526,8 @@ export function Composer({
             onLoadOlder={onLoadOlder}
             staged={tray.staged}
             uploading={tray.uploading}
+            mode={hasAttachmentModes(entry) ? attachmentMode : null}
+            onMode={setAttachmentMode}
             onUpload={tray.begin}
             onApply={tray.apply}
             onForget={tray.forgetUpload}
@@ -480,6 +541,7 @@ export function Composer({
             selectedId={model.id}
             surface={surface}
             keyKind={keyKind}
+            flowModels={flowModels}
             onPick={(next) => {
               setModel(next.id);
               setOverlay(null);
@@ -522,6 +584,43 @@ export function Composer({
               }}
             >
             <MediaStrip model={model} />
+            {flowMissing && (
+              <p className="ohf-composer-note" role="status">
+                Google Flow is not ready, so this uses {model.label}.{" "}
+                <a href={withBasePath("/flow/connect")}>Open Google Flow</a>
+              </p>
+            )}
+            {sendsImages && flowAttachmentProblem(model, attached) && (
+              <p className="ohf-composer-note" role="status">
+                {flowAttachmentProblem(model, attached)}.
+              </p>
+            )}
+            {sendsImages && imageRights === false && (
+              <p className="ohf-composer-note" role="status">
+                Vicend uploads these images to your Google Flow project. Google asks you to have the{" "}
+                <a href="https://policies.google.com/terms#toc-relationship" target="_blank" rel="noreferrer">
+                  necessary rights
+                </a>{" "}
+                to every image you upload, including images of minors, not to infringe, deceive, harass or harm, and to
+                follow its{" "}
+                <a href="https://policies.google.com/terms/generative-ai/use-policy" target="_blank" rel="noreferrer">
+                  Prohibited Use Policy
+                </a>
+                .{" "}
+                <button
+                  type="button"
+                  className="ohf-chip"
+                  onClick={() => {
+                    void agreeFlowImageRights()
+                      .then(unwrap)
+                      .then(() => setImageRights(true))
+                      .catch((caught) => onError(caught instanceof Error ? caught.message : "Could not save this. Try again."));
+                  }}
+                >
+                  I agree
+                </button>
+              </p>
+            )}
 
             {/* The attachment sits beside the words it belongs to, on the same
                 left rail the control row starts from. */}
@@ -533,7 +632,7 @@ export function Composer({
                     type="button"
                     className="ohf-attach ohf-tip ohf-tip--start"
                     data-tip={attachLabel}
-                    disabled={tray.allFull}
+                    disabled={tray.allFull && !hasAttachmentModes(entry)}
                     aria-label={tray.uploading ? "Uploading" : attachLabel}
                     aria-expanded={overlay === ASSETS}
                     aria-haspopup="dialog"
@@ -622,6 +721,7 @@ export function Composer({
                     <span className="ohf-model-swatch" style={{ background: swatchFor(surface, model.id) }} />
                   )}
                   <span className="ohf-ctl-name">{model.label}</span>
+                  {flow && <span className="ohf-model-mark ohf-model-mark--flow">Google Flow</span>}
                   <span className="ohf-caret">
                     <CaretDownIcon />
                   </span>
@@ -658,7 +758,7 @@ export function Composer({
                     <ArrowUpIcon size={15} />
                   </span>
                   <span className="ohf-generate-label">
-                    Generate{estimate !== null ? ` ${formatUsd(estimate)}` : ""}
+                    Generate{price}
                   </span>
                   {shortcut && <kbd className="ohf-kbd">{shortcut}</kbd>}
                 </button>

@@ -3,6 +3,17 @@ import type { ModelEntry, Surface } from "./types";
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/** OpenRouter output modalities the studio can generate, in the order a mixed model is read. */
+const SURFACE_OF_MODALITY: ReadonlyMap<string, Surface> = new Map([
+  ["video", "video"],
+  ["image", "image"],
+  ["audio", "audio"],
+  ["speech", "audio"],
+]);
+
+/** Without the filter OpenRouter lists only models that also output text. */
+export const ROSTER_URL = `https://openrouter.ai/api/v1/models?output_modalities=${[...SURFACE_OF_MODALITY.keys()].join(",")}`;
+
 export type RosterRemote = {
   slug: string;
   name: string;
@@ -64,6 +75,12 @@ export async function resolveModelRoster(input: {
   };
 }
 
+/** The OpenRouter models response as roster rows, or null when it holds no model list. */
+export function rosterFromPayload(payload: unknown): RosterRemote[] | null {
+  const data = (payload as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? data.flatMap(remoteOf) : null;
+}
+
 function merge(remote: readonly RosterRemote[], tuned: readonly ModelEntry[], slugOf: (id: string) => string | null): ModelEntry[] {
   const covered = new Set<string>();
   for (const entry of tuned) {
@@ -110,4 +127,20 @@ function defaultEntry(item: RosterRemote & { surface: Surface }): ModelEntry {
 
 function defaultId(slug: string): string {
   return `or-${slug.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+}
+
+function remoteOf(value: unknown): RosterRemote[] {
+  if (!value || typeof value !== "object") return [];
+  const record = value as { id?: unknown; name?: unknown; architecture?: { output_modalities?: unknown } };
+  if (typeof record.id !== "string" || !record.id.includes("/")) return [];
+  const modalities = record.architecture?.output_modalities;
+  const surface = surfaceOf(Array.isArray(modalities) ? modalities : []);
+  return [{ slug: record.id, name: typeof record.name === "string" && record.name.trim() ? record.name : record.id, surface }];
+}
+
+function surfaceOf(modalities: unknown[]): Surface | null {
+  for (const [modality, surface] of SURFACE_OF_MODALITY) {
+    if (modalities.includes(modality)) return surface;
+  }
+  return null;
 }

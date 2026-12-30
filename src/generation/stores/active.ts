@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import { getModel } from "../catalog";
+import { getModel, isFlowModel, type AttachmentMode } from "../catalog";
 import type { Surface } from "../catalog/types";
 import { browserStorage } from "./browser-storage";
 
@@ -14,8 +14,15 @@ type ActiveState = {
   surface: Surface;
   model: string;
   modelBySurface: Record<Surface, string>;
+  /** The person wants Google Flow models. Audio has none, so it ignores this. */
+  flow: boolean;
+  flowBySurface: Partial<Record<Surface, string>>;
+  /** What a Google Flow video starts from. Other models ignore it. */
+  attachmentMode: AttachmentMode;
   batch: number;
   setModel: (id: string) => void;
+  setFlow: (on: boolean) => void;
+  setAttachmentMode: (mode: AttachmentMode) => void;
   setBatch: (count: number) => void;
 };
 
@@ -25,21 +32,30 @@ export const useActive = create<ActiveState>()(
       surface: "video",
       model: "seedance-2.5",
       modelBySurface: { image: "flux-2", video: "seedance-2.5", audio: "voxtral-mini" },
+      flow: false,
+      flowBySurface: {},
+      attachmentMode: "frames",
       batch: 1,
       setModel: (id) => {
         const model = getModel(id);
         set((state) => {
-          const modelBySurface = { ...state.modelBySurface, [model.surface]: model.id };
+          const side = isFlowModel(model.id) ? "flowBySurface" : "modelBySurface";
           if (
             state.model === model.id &&
             state.surface === model.surface &&
-            state.modelBySurface[model.surface] === model.id
+            state[side][model.surface] === model.id
           ) {
             return state;
           }
-          return { model: model.id, surface: model.surface, modelBySurface };
+          return {
+            model: model.id,
+            surface: model.surface,
+            [side]: { ...state[side], [model.surface]: model.id },
+          };
         });
       },
+      setFlow: (on) => set({ flow: on }),
+      setAttachmentMode: (mode) => set({ attachmentMode: mode }),
       setBatch: (count) =>
         set((state) => {
           const batch = Math.min(MAX_BATCH, Math.max(1, Math.round(count)));
@@ -53,6 +69,9 @@ export const useActive = create<ActiveState>()(
         surface: state.surface,
         model: state.model,
         modelBySurface: state.modelBySurface,
+        flow: state.flow,
+        flowBySurface: state.flowBySurface,
+        attachmentMode: state.attachmentMode,
         batch: state.batch,
       }),
       onRehydrateStorage: () => (state) => {
@@ -60,14 +79,14 @@ export const useActive = create<ActiveState>()(
         if (!state.modelBySurface?.audio) {
           state.modelBySurface = { ...state.modelBySurface, audio: "voxtral-mini" };
         }
+        /* Flow models load after the account is read, so the studio settles this one. */
+        if (isFlowModel(state.model)) return;
         const remembered = state.modelBySurface?.[state.surface] || state.model;
         try {
-          getModel(remembered);
           state.setModel(remembered);
         } catch {
-          state.setModel(
-            state.surface === "image" ? "flux-2" : state.surface === "audio" ? "voxtral-mini" : "seedance-2.5",
-          );
+          /* A default entry is unknown until the model roster loads. The studio
+             keeps the choice and replaces it only if the loaded roster lacks it. */
         }
       },
     },

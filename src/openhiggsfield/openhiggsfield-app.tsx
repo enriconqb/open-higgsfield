@@ -12,7 +12,21 @@ import { platformKeyKind, submitGeneration } from "@/generation/actions";
 import { rehostDataMedia } from "@/generation/upload";
 import { MissingCredentialsError } from "@/generation/credentials";
 import type { KeyProvider } from "@/generation/credentials";
-import { getModel, modelsFor } from "@/generation/catalog";
+import { snapSettings } from "@/generation/capabilities";
+import {
+  attachedItems,
+  attachedMentions,
+  attachmentModeOf,
+  flowCreditsFor,
+  getModel,
+  hasAttachmentModes,
+  inAttachmentMode,
+  installFlowModels,
+  isFlowModel,
+  modelsFor,
+  parseSettings,
+} from "@/generation/catalog";
+import { readMyFlowConnection } from "@/flow/actions";
 import { installRoster } from "@/generation/catalog/roster";
 import { loadModelRoster } from "@/generation/roster-actions";
 import type { GenerationPlane, MediaItem, ModelEntry, Surface } from "@/generation/catalog";
@@ -205,7 +219,7 @@ function failureText(status: GenerationStatus): string {
   return "the platform reported a failure";
 }
 
-function describeError(caught: unknown): string {
+function describeError(caught: unknown, modelId: string): string {
   const message = caught instanceof Error ? caught.message : String(caught);
   if (caught instanceof AuthRequiredError || message.includes("Login required")) {
     return "Sign in to generate.";
@@ -213,6 +227,7 @@ function describeError(caught: unknown): string {
   if (caught instanceof MissingCredentialsError || message.includes("Missing platform key")) {
     return "Add your platform key to generate.";
   }
+  if (isFlowModel(modelId)) return `Google Flow: ${message}`;
   return `Generation failed — ${message}. Try again; if it repeats, check the key in the sidebar.`;
 }
 
@@ -237,11 +252,47 @@ function findKnownModel(id: string, surface: Surface, roster: readonly ModelEntr
   }
 }
 
+/** The remembered model of the side in use, or that side's first one. Google Flow
+    without models for this surface falls back to the normal list. */
+function preferredModel(
+  surface: Surface,
+  normal: readonly ModelEntry[],
+  flowModels: readonly ModelEntry[],
+): ModelEntry | undefined {
+  const { flow, flowBySurface, modelBySurface } = useActive.getState();
+  const flowHere = flow && surface !== "audio" ? flowModels.filter((entry) => entry.surface === surface) : [];
+  const onFlow = flowHere.length > 0;
+  const list = onFlow ? flowHere : normal.filter((entry) => entry.surface === surface);
+  const remembered = (onFlow ? flowBySurface : modelBySurface)[surface];
+  return list.find((entry) => entry.id === remembered) ?? list[0];
+}
+
 export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: string }) {
   savedRoster();
   const surface = useActive((state) => state.surface);
   const modelId = useActive((state) => state.model);
   const setModel = useActive((state) => state.setModel);
+  const flowWanted = useActive((state) => state.flow);
+  const setFlow = useActive((state) => state.setFlow);
+  const setAttachmentMode = useActive((state) => state.setAttachmentMode);
+  /* Null until the Google Flow account is read, empty when it is not usable. */
+  const [flowModels, setFlowModels] = useState<readonly ModelEntry[] | null>(null);
+  const [flowCredits, setFlowCredits] = useState<number | null>(null);
+  const refreshFlowCredits = useCallback(() => {
+    void fetch(apiUrl("/api/studio/flow-credits"))
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
+      .then(({ credits }: { credits: number | null }) => setFlowCredits(credits))
+      /* The last known number stays. */
+      .catch(() => undefined);
+  }, []);
+  /* Credits also change in Google Flow itself, so look again when the person comes back. */
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === "visible") refreshFlowCredits();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, [refreshFlowCredits]);
   const [openRouterModels, setOpenRouterModels] = useState<readonly ModelEntry[] | null>(null);
   const model = findKnownModel(modelId, surface, openRouterModels);
   const setSettings = useSettings((state) => state.set);
@@ -484,16 +535,35 @@ function persistLocal(records: RunRecord[]) {
         setTeamBalance(state.teamBalance);
         setKeyConfigured(state.hasApiKey);
         if (state.user) {
+          const flowRead = readMyFlowConnection()
+            .then(unwrap)
+            .then(({ phase, account }) => {
+              if (!account || (phase !== "connected" && phase !== "checking")) return [];
+              setFlowCredits(account.credits);
+              refreshFlowCredits();
+              return account.models;
+            })
+            .catch((): ModelEntry[] => [])
+            .then((models) => {
+              installFlowModels(models);
+              setFlowModels(models);
+              return models;
+            });
           return platformKeyKind().then(unwrap).then((kind) => {
             setKeyKind(kind);
             setKindReady(true);
-            if (!state.hasApiKey && state.activeTeamId == null) setKeysOpen(true);
+            if (state.hasApiKey || state.activeTeamId != null) return;
+            void flowRead.then((models) => {
+              if (models.length === 0) setKeysOpen(true);
+            });
           });
         }
+        setFlowModels([]);
         setKeyKind(null);
         setKindReady(true);
       })
       .catch(() => {
+        setFlowModels((current) => current ?? []);
         setKindReady(true);
       });
   }, []);
@@ -514,7 +584,9 @@ function persistLocal(records: RunRecord[]) {
         window.sessionStorage.setItem("ohf.model-roster", JSON.stringify(models));
         setOpenRouterModels(models);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setOpenRouterModels(modelsFor("openrouter"));
+      });
     return () => {
       live = false;
     };
@@ -522,15 +594,11 @@ function persistLocal(records: RunRecord[]) {
 
   useEffect(() => {
     if (!storeReady || !kindReady) return;
-    const visible = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
-    const remembered = modelBySurface[surface] || modelId;
-    if (visible.some((entry) => entry.id === remembered)) {
-      if (remembered !== modelId) setModel(remembered);
-      return;
-    }
-    const next = visible.find((entry) => entry.surface === surface);
-    if (next) setModel(next.id);
-  }, [keyKind, kindReady, modelBySurface, modelId, openRouterModels, setModel, storeReady, surface]);
+    if (flowWanted && surface !== "audio" && !flowModels) return;
+    const normal = keyKind === "higgsfield" ? modelsFor("higgsfield") : openRouterModels;
+    const next = preferredModel(surface, normal ?? [], flowModels ?? []);
+    if (next && next.id !== modelId) setModel(next.id);
+  }, [flowModels, flowWanted, keyKind, kindReady, modelBySurface, modelId, openRouterModels, setModel, storeReady, surface]);
 
   useEffect(() => {
     alive.current = true;
@@ -571,13 +639,18 @@ function persistLocal(records: RunRecord[]) {
           persistLocal(next);
           return next;
         });
+        if (isFlowModel(draft.modelId)) refreshFlowCredits();
         markFresh(records.filter((record) => record.status === "completed").map((record) => record.id));
         void getAuthState().then(unwrap).then((state) => setTeamBalance(state.teamBalance)).catch(() => undefined);
         if (records.some((record) => record.status === "failed")) {
           const failure = records[0]?.error ?? "the platform reported a failure";
           setError(
             (prev) =>
-              prev ?? `Run not delivered — ${failure}. Adjust the prompt or settings and retry.`,
+              prev ??
+              /* Flow may have made and charged for it, so this never says "retry". */
+              (isFlowModel(draft.modelId)
+                ? `Google Flow: ${failure}`
+                : `Run not delivered — ${failure}. Adjust the prompt or settings and retry.`),
           );
         }
       } catch (caught) {
@@ -593,7 +666,7 @@ function persistLocal(records: RunRecord[]) {
           );
           return;
         }
-        const message = describeError(caught);
+        const message = describeError(caught, draft.modelId);
         if (message.includes("Sign in")) {
           window.location.href = apiUrl("/login");
           return;
@@ -602,7 +675,7 @@ function persistLocal(records: RunRecord[]) {
         setError((prev) => prev ?? message);
       }
     },
-    [markFresh],
+    [markFresh, refreshFlowCredits],
   );
 
   /* After the log hydrates, pick up any request that was still on the platform
@@ -613,6 +686,9 @@ function persistLocal(records: RunRecord[]) {
     const groups = new Map<string, RunRecord[]>();
     for (const record of historyRef.current) {
       if (record.status !== "running" || !record.requestId) continue;
+      /* A teammate's Flow run answers only to them. Its tile arrives with the team gallery. */
+      const mine = !record.createdBy || !usernameRef.current || record.createdBy === usernameRef.current;
+      if (isFlowModel(record.modelId) && !mine) continue;
       const rows = groups.get(record.requestId) ?? [];
       rows.push(record);
       groups.set(record.requestId, rows);
@@ -673,13 +749,11 @@ function persistLocal(records: RunRecord[]) {
       galleryRef.current?.scrollTo({ top: 0 });
       if (next !== "image" && next !== "video" && next !== "audio") return;
       if (next === surface) return;
-      const source = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
-      const list = source.filter((entry) => entry.surface === next);
-      const remembered = useActive.getState().modelBySurface[next];
-      const pick = list.find((entry) => entry.id === remembered) ?? list[0];
+      const normal = keyKind === "higgsfield" ? modelsFor("higgsfield") : (openRouterModels ?? modelsFor("openrouter"));
+      const pick = preferredModel(next, normal, flowModels ?? []);
       if (pick) setModel(pick.id);
     },
-    [keyKind, openRouterModels, setModel, surface],
+    [flowModels, keyKind, openRouterModels, setModel, surface],
   );
 
   /* Presses do not wait on each other. A press snapshots its own plane, opens
@@ -691,23 +765,27 @@ function persistLocal(records: RunRecord[]) {
       window.location.href = apiUrl("/login");
       return;
     }
-    if (!keyConfigured && activeTeamId == null) {
+    if (!keyConfigured && activeTeamId == null && !isFlowModel(model.id)) {
       setKeysOpen(true);
       setError("Add your platform key to generate.");
       return;
     }
-    const surfaceNow = useActive.getState().surface;
+    if (model.id !== useActive.getState().model) {
+      setError("Models are still loading. Try again in a moment.");
+      return;
+    }
+    const { surface: surfaceNow, model: modelNow, attachmentMode } = useActive.getState();
+    const entryForMentions = inAttachmentMode(getModel(modelNow), attachmentMode);
     const { prompt: promptStore, media: mediaStore } = storesFor(surfaceNow);
-    const mediaItems = mediaStore.getState().items;
+    const mediaItems = attachedItems(entryForMentions, mediaStore.getState().items);
     const sourceBefore = promptStore.getState();
     const rebound = syncPromptMentions(sourceBefore.text, sourceBefore.mentions ?? [], mediaItems);
     if (rebound.text !== sourceBefore.text || !sameMentionList(sourceBefore.mentions ?? [], rebound.mentions)) {
       promptStore.getState().restore(rebound.text, rebound.mentions);
     }
-    const entryForMentions = getModel(useActive.getState().model);
     const preview = resolvePromptMentions({
       text: rebound.text,
-      catalog: rebound.mentions,
+      catalog: attachedMentions(entryForMentions, rebound.mentions, mediaItems),
       roles: entryForMentions.roles,
       existing: mediaItems,
     });
@@ -726,6 +804,8 @@ function persistLocal(records: RunRecord[]) {
     const mentions = source.mentions.filter((mention) => !mention.url.startsWith("blob:"));
 
     const entry = getModel(plane.model);
+    /* The run states every setting Flow will use, not only the changed ones. */
+    if (isFlowModel(entry.id)) plane.settings = parseSettings(entry, snapSettings(entry, plane.settings));
     const ratio = ratioToCss(
       plane.settings.aspectRatio,
       entry.surface === "image" ? "4 / 3" : entry.surface === "audio" ? "16 / 5" : "16 / 9",
@@ -778,7 +858,9 @@ function persistLocal(records: RunRecord[]) {
       try {
         const hosted = await rehostDataMedia(plane);
         draft.media = durableMedia(hosted);
-        const queued = unwrap(await submitGeneration(hosted));
+        const queued = unwrap(
+          await submitGeneration(hosted, isFlowModel(entry.id) ? flowCreditsFor(entry, plane.settings) : null),
+        );
         if (queued.immediate) {
           const rows = terminalRows(queued.requestId, draft, queued.immediate);
           setHistory((prev) => {
@@ -799,7 +881,7 @@ function persistLocal(records: RunRecord[]) {
         await resume(queued.requestId, draft);
       } catch (caught) {
         if (!alive.current) return;
-        const message = describeError(caught);
+        const message = describeError(caught, entry.id);
         if (message.includes("Sign in")) {
           window.location.href = apiUrl("/login");
         } else if (activeTeamId == null && message.includes("platform key")) {
@@ -814,7 +896,7 @@ function persistLocal(records: RunRecord[]) {
     };
 
     await Promise.all(slots.map(runOne));
-  }, [activeTeamId, keyConfigured, resume, user]);
+  }, [activeTeamId, keyConfigured, model.id, resume, user]);
 
   /* Reuse restores the whole plane the run was made from — model, its dials,
      the attached inputs, then the words. A reuse that dropped the ratio and
@@ -829,10 +911,14 @@ function persistLocal(records: RunRecord[]) {
       }
       if (model) {
         setModel(record.modelId);
+        if (model.surface !== "audio") setFlow(isFlowModel(record.modelId));
         if (record.settings) setSettings(record.modelId, record.settings);
+        const mode = attachmentModeOf(record.media ?? []);
+        if (record.media?.length && hasAttachmentModes(model)) setAttachmentMode(mode);
+        const { roles } = inAttachmentMode(model, mode);
         storesFor(model.surface)
           .media.getState()
-          .replace(reuseAttachments(model.roles, record.media ?? [], record.mentions ?? []));
+          .replace(reuseAttachments(roles, record.media ?? [], record.mentions ?? []));
       }
       storesFor(record.surface)
         .prompt.getState()
@@ -841,7 +927,7 @@ function persistLocal(records: RunRecord[]) {
       setError(null);
       setFocusNonce((n) => n + 1);
     },
-    [setModel, setSettings],
+    [setAttachmentMode, setFlow, setModel, setSettings],
   );
 
   const toggleFavorite = useCallback((record: RunRecord) => {
@@ -1105,6 +1191,7 @@ function persistLocal(records: RunRecord[]) {
             busy={busy}
             keyConfigured={keyConfigured}
             teamBalance={teamBalance}
+            flowCredits={flowCredits}
             onKeys={openKeys}
             user={user}
             creditAlerts={creditAlerts}
@@ -1126,6 +1213,8 @@ function persistLocal(records: RunRecord[]) {
             onLogout={() => {
               void logoutAccount().then(unwrap).then(() => {
                 setUser(null);
+                setFlowModels([]);
+                setFlowCredits(null);
                 setKeyConfigured(false);
                 setKeyKind(null);
                 setKeysOpen(false);
@@ -1178,6 +1267,7 @@ function persistLocal(records: RunRecord[]) {
             surface={surface}
             model={model}
             keyKind={keyKind}
+            flowModels={flowModels}
             generating={busy}
             error={error}
             focusNonce={focusNonce}

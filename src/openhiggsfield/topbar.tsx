@@ -19,6 +19,7 @@ import {
   AudioIcon,
   ClockIcon,
   CompareIcon,
+  FlowCreditsIcon,
   FormatIcon,
   HeartIcon,
   ImageIcon,
@@ -50,6 +51,7 @@ export function Topbar({
   busy,
   keyConfigured,
   teamBalance,
+  flowCredits,
   onKeys,
   user,
   onLogout,
@@ -65,6 +67,8 @@ export function Topbar({
   keyConfigured: boolean;
   /** Remaining team balance. Null in the personal workspace. */
   teamBalance: number | null;
+  /** Google Flow credits left. Null when Google Flow is not connected. */
+  flowCredits: number | null;
   onKeys: () => void;
   user: PublicUser | null;
   onLogout: () => void;
@@ -204,11 +208,24 @@ export function Topbar({
               title={teamBalance != null ? "Team balance" : keyConfigured ? "Edit platform key" : "Add platform key"}
             >
               {teamBalance == null && <KeyIcon />}
-              <span className={teamBalance != null ? "ohf-key-balance" : "ohf-key-text"}>
-                {teamBalance != null ? formatUsd(teamBalance) : keyConfigured ? "Your key" : "Add key"}
-              </span>
+              {teamBalance != null ? (
+                <span className="ohf-key-balance">{formatUsd(teamBalance)}</span>
+              ) : (
+                !keyConfigured && <span className="ohf-key-text">Add key</span>
+              )}
               {teamBalance == null && <span className="ohf-lamp" />}
             </button>
+            {flowCredits !== null && (
+              <Link
+                href="/flow/connect"
+                className="ohf-key ohf-key--flow"
+                aria-label={`Google Flow credits left: ${flowCredits.toLocaleString("en-US")}. Open the connection page`}
+                title="Google Flow credits left"
+              >
+                <FlowCreditsIcon />
+                <span className="ohf-key-credits">{flowCredits.toLocaleString("en-US")}</span>
+              </Link>
+            )}
             <div className="ohf-user-menu" ref={menuRef}>
               <button
                 type="button"
@@ -275,6 +292,10 @@ export function Topbar({
                     <KeyIcon size={15} />
                     API tokens
                   </button>
+                  <Link href="/flow/connect" role="menuitem" className="ohf-user-item" onClick={() => setMenuOpen(false)}>
+                    <OpenOutIcon size={15} />
+                    Connect Google Flow
+                  </Link>
                   <Link href="/account" role="menuitem" className="ohf-user-item" onClick={() => setMenuOpen(false)}>
                     <LockIcon size={15} />
                     Change password

@@ -1,6 +1,6 @@
 import type { RowDataPacket } from "mysql2/promise";
 
-import { execute, queryOne } from "@/db/client";
+import { execute, queryOne, queryRows } from "@/db/client";
 import { getModel } from "@/generation/catalog";
 import type { Surface } from "@/generation/catalog";
 import { isRunRecord, retainPlayedMedia, type RunRecord } from "@/openhiggsfield/history";
@@ -216,18 +216,10 @@ async function keepExistingMedia(userId: number, record: RunRecord): Promise<Run
 export async function upsertGenerationResult(
   userId: number,
   record: RunRecord,
-  teamFromToken?: number | null,
+  teamId: number | null = null,
 ): Promise<void> {
   if (!isRunRecord(record)) return;
   const stored = { ...record, id: record.id.slice(0, 191) };
-  const { readSession } = await import("@/auth/session");
-  const session = await readSession();
-  const inWorkspace = session?.id === userId;
-  let teamId: number | null = teamFromToken ?? null;
-  if (teamId == null && inWorkspace && session) {
-    const { workspaceFor } = await import("@/teams/access");
-    teamId = (await workspaceFor(session)).teamId;
-  }
   const owner = await queryOne<RowDataPacket & { username: string }>(
     `SELECT username FROM users WHERE id = ?`,
     [userId],
@@ -240,7 +232,7 @@ export async function upsertGenerationResult(
          generation_results.payload,
          VALUES(payload)
        )`;
-  if (inWorkspace || teamFromToken != null) {
+  if (teamId != null) {
     await execute(
       `INSERT INTO generation_results (user_id, team_id, created_by, client_id, payload)
        VALUES (?, ?, ?, ?, ?)
@@ -283,6 +275,23 @@ export async function mirrorStudioJobToGallery(userId: number, job: ApiJobRow): 
   await mirrorJob(userId, job, "studio");
 }
 
+/** Counts the run's finished tiles. Drops the ones that still say "running", and once some are finished, the failed one. */
+export async function settleGalleryRun(userId: number, requestId: string): Promise<number> {
+  const rows = await queryRows<RowDataPacket & { client_id: string; status: string | null; files: number | null }>(
+    `SELECT client_id, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.status')) AS status,
+            JSON_LENGTH(JSON_EXTRACT(payload, '$.urls')) AS files
+       FROM generation_results WHERE user_id = ? AND (client_id = ? OR client_id LIKE ?)`,
+    [userId, requestId, `${requestId}#%`],
+  );
+  const finished = rows.filter((row) => row.status === "completed" && Number(row.files) > 0).length;
+  for (const row of rows) {
+    const replaced = row.status === "failed" && finished > 0 && !Number(row.files);
+    if (row.status !== "running" && !replaced) continue;
+    await execute(`DELETE FROM generation_results WHERE user_id = ? AND client_id = ?`, [userId, row.client_id]);
+  }
+  return finished;
+}
+
 async function teamIdForToken(tokenId: number | null): Promise<number | null> {
   if (!tokenId) return null;
   const row = await queryOne<RowDataPacket & { team_id: number | null }>(
@@ -320,8 +329,8 @@ async function mirrorJob(userId: number, job: ApiJobRow, mode: "api" | "studio")
       mode === "api"
         ? [apiRecord(job, images, videoUrl, videoSourceUrl, audioUrl, audioSourceUrl, surface)]
         : studioRecords(job, images, videoUrl, videoSourceUrl, audioUrl, audioSourceUrl, surface);
-    const teamFromToken = mode === "api" ? await teamIdForToken(job.token_id) : job.team_id == null ? null : Number(job.team_id);
-    for (const record of records) await upsertGenerationResult(userId, record, teamFromToken);
+    const teamId = mode === "api" ? await teamIdForToken(job.token_id) : job.team_id == null ? null : Number(job.team_id);
+    for (const record of records) await upsertGenerationResult(userId, record, teamId);
   } catch (caught) {
     console.error("[gallery] mirror failed", caught instanceof Error ? caught.message : caught);
   }

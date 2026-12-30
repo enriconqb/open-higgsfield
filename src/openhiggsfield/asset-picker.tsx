@@ -3,7 +3,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { withBasePath } from "@/base-path";
-import type { MediaItem, MediaRole, ModelEntry } from "@/generation/catalog";
+import type { AttachmentMode, MediaItem, MediaRole, ModelEntry } from "@/generation/catalog";
 
 import { rememberClipSeconds } from "./clip-length";
 import { ROLE_KINDS, ROLE_LABELS, defaultRole, roleNoun, rolesOf, type AssetKind } from "./data";
@@ -67,6 +67,8 @@ export function AssetPicker({
   onLoadOlder,
   staged,
   uploading,
+  mode,
+  onMode,
   onUpload,
   onApply,
   onForget,
@@ -87,6 +89,9 @@ export function AssetPicker({
   onLoadOlder: () => void;
   staged: string | null;
   uploading: boolean;
+  /** Set only for models that take frames or references, never both. */
+  mode: AttachmentMode | null;
+  onMode: (mode: AttachmentMode) => void;
   onUpload: (role: MediaRole) => void;
   onApply: (role: MediaRole, picks: { url: string; sourceUrl?: string }[]) => void;
   onForget: (id: string) => void;
@@ -190,6 +195,11 @@ export function AssetPicker({
   /* Start and end are a pair: attaching the start should land on the empty end
      slot instead of closing, so the second frame is one more click, not a
      reopen plus a confirm. */
+  function pickMode(next: AttachmentMode) {
+    onMode(next);
+    pickRole(next === "frames" ? "start" : "reference");
+  }
+
   function advanceOrClose(filled: MediaRole) {
     if (filled === "start" && (model.roles.end ?? 0) > 0) {
       const endUsed = items.filter((item) => item.role === "end").length;
@@ -348,6 +358,22 @@ export function AssetPicker({
           <CloseIcon size={13} />
         </button>
       </div>
+
+      {mode && (
+        <div className="ohf-assets-roles" role="group" aria-label="Attachment mode">
+          {(["frames", "references"] as const).map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              className="ohf-chip ohf-chip--role"
+              aria-pressed={entry === mode}
+              onClick={() => pickMode(entry)}
+            >
+              {entry === "frames" ? "Frames" : "References"}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Which slot this panel is editing. Models declaring one role need no
           switch — the footer already names what is being changed. */}

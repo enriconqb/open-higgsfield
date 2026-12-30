@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { getModel, modelsFor } from "./index";
 import { openRouterSlug } from "./openrouter-slugs";
-import { installRoster, resolveModelRoster, type RosterRemote } from "./roster";
+import { installRoster, resolveModelRoster, rosterFromPayload, type RosterRemote } from "./roster";
 import type { ModelEntry } from "./types";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -193,4 +193,47 @@ test("the Higgsfield list stays the static catalog", () => {
   const ids = modelsFor("higgsfield").map((model) => model.id);
   assert.equal(ids.includes("seedance-2.5"), true);
   assert.equal(ids.some((id) => id.startsWith("or-")), false);
+});
+
+test("an OpenRouter speech model reaches the picker as an audio default entry", async () => {
+  const payload = {
+    data: [
+      { id: "new/tts", name: "New TTS", architecture: { output_modalities: ["speech"] } },
+      { id: "new/clip", name: "New Clip", architecture: { output_modalities: ["video"] } },
+      { id: "new/chat", name: "New Chat", architecture: { output_modalities: ["text"] } },
+      { id: "new/stt", name: "New STT", architecture: { output_modalities: ["transcription"] } },
+    ],
+  };
+  const decision = await resolveModelRoster({
+    now: 1_000,
+    stored: null,
+    tuned: [],
+    slugOf,
+    force: false,
+    fetch: async () => rosterFromPayload(payload),
+  });
+  assert.deepEqual(
+    decision.models.map((model) => [model.label, model.surface]),
+    [
+      ["New TTS", "audio"],
+      ["New Clip", "video"],
+    ],
+  );
+});
+
+test("a payload without a model list counts as a failed fetch", async () => {
+  const stored = { fetchedAt: 1, models: remote };
+  const decision = await resolveModelRoster({
+    now: 1 + DAY,
+    stored,
+    tuned: [tunedVideo],
+    slugOf,
+    force: false,
+    fetch: async () => rosterFromPayload({ error: "down" }),
+  });
+  assert.deepEqual(
+    decision.models.map((model) => model.id),
+    ["seedance-2.5"],
+  );
+  assert.equal(decision.next, null);
 });

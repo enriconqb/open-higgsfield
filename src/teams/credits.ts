@@ -234,6 +234,19 @@ export async function holdCredits(input: {
   }
 }
 
+type HoldRow = RowDataPacket & { amount_usd: number; note: string };
+
+const HOLD_ROW = `SELECT amount_usd, note FROM team_credit_ledger
+  WHERE team_id = ? AND request_id = ? AND kind = 'hold' ORDER BY id DESC LIMIT 1`;
+
+export async function hasHold(teamId: number, requestId: string): Promise<boolean> {
+  const [rows] = await getPool().query<HoldRow[]>(HOLD_ROW, [teamId, requestId]);
+  return rows.length > 0;
+}
+
+/** Charges or frees one request, at most once. The browser poll and the
+    settlement worker may both call this for the same request, so nothing that
+    decides the outcome is read before the wallet row is locked. */
 export async function settleHold(input: {
   teamId: number;
   userId: number;
@@ -244,65 +257,60 @@ export async function settleHold(input: {
   const usd = dollars(input.usd);
   const connection = await getPool().getConnection();
   try {
-    await connection.beginTransaction();
-    const [holds] = await connection.query<(RowDataPacket & { amount_usd: number; note: string })[]>(
-      `SELECT amount_usd, note FROM team_credit_ledger WHERE team_id = ? AND request_id = ? AND kind = 'hold' ORDER BY id DESC LIMIT 1`,
-      [input.teamId, input.requestId],
-    );
-    const held = Number(holds[0]?.amount_usd ?? usd);
-    const ownerFromNote = Number(String(holds[0]?.note ?? "").replace("owner:", ""));
+    /* Read outside the transaction: it only names the wallet to lock, and a
+       plain read inside would pin a snapshot older than the lock. */
+    const [named] = await connection.query<HoldRow[]>(HOLD_ROW, [input.teamId, input.requestId]);
+    const ownerFromNote = Number(String(named[0]?.note ?? "").replace("owner:", ""));
     const ownerId = Number.isFinite(ownerFromNote) && ownerFromNote > 0 ? ownerFromNote : await activeOwnerId(input.teamId);
+
+    await connection.beginTransaction();
+    const [accounts] = await connection.query<AccountRow[]>(
+      `SELECT remaining_usd, funded_usd, held_usd FROM team_owner_balances WHERE team_id = ? AND user_id = ? FOR UPDATE`,
+      [input.teamId, ownerId],
+    );
+    const [holds] = await connection.query<HoldRow[]>(HOLD_ROW, [input.teamId, input.requestId]);
     const [done] = await connection.query<RowDataPacket[]>(
       `SELECT id FROM team_credit_ledger WHERE team_id = ? AND request_id = ? AND kind IN ('spend', 'release') LIMIT 1`,
       [input.teamId, input.requestId],
     );
-    if (done.length > 0 || held === 0) {
+    const held = Number(holds[0]?.amount_usd ?? 0);
+    const charge = input.ok ? usd || held : 0;
+    if (done.length > 0 || (held === 0 && charge === 0)) {
       await connection.commit();
       return;
     }
-    const [accounts] = await connection.query<AccountRow[]>(
-      `SELECT remaining_usd, funded_usd FROM team_owner_balances WHERE team_id = ? AND user_id = ? FOR UPDATE`,
-      [input.teamId, ownerId],
-    );
+
     const before = Number(accounts[0]?.remaining_usd ?? 0);
-    if (input.ok) {
-      const charge = usd > 0 ? usd : held;
-      const after = Math.max(0, before - charge);
-      await connection.query(
-        `UPDATE team_owner_balances
-         SET held_usd = IF(held_usd >= ?, held_usd - ?, 0),
-             remaining_usd = ?
-         WHERE team_id = ? AND user_id = ?`,
-        [held, held, after, input.teamId, ownerId],
-      );
-      await connection.query(
-        `UPDATE team_member_allowances
-         SET held_usd = IF(held_usd >= ?, held_usd - ?, 0),
-             spent_usd = spent_usd + ?
-         WHERE team_id = ? AND user_id = ?`,
-        [held, held, charge, input.teamId, input.userId],
-      );
-      await connection.query(
-        `INSERT INTO team_credit_ledger (team_id, user_id, actor_id, kind, amount_usd, before_usd, after_usd, request_id)
-         VALUES (?, ?, ?, 'spend', ?, ?, ?, ?)`,
-        [input.teamId, input.userId, input.userId, charge, before, after, input.requestId],
-      );
-      if (after === 0) await openAlert(input.teamId, "exhausted", null);
-    } else {
-      await connection.query(
-        `UPDATE team_owner_balances SET held_usd = IF(held_usd >= ?, held_usd - ?, 0) WHERE team_id = ? AND user_id = ?`,
-        [held, held, input.teamId, ownerId],
-      );
-      await connection.query(
-        `UPDATE team_member_allowances SET held_usd = IF(held_usd >= ?, held_usd - ?, 0) WHERE team_id = ? AND user_id = ?`,
-        [held, held, input.teamId, input.userId],
-      );
-      await connection.query(
-        `INSERT INTO team_credit_ledger (team_id, user_id, actor_id, kind, amount_usd, before_usd, after_usd, request_id)
-         VALUES (?, ?, ?, 'release', ?, ?, ?, ?)`,
-        [input.teamId, input.userId, input.userId, held, before, before, input.requestId],
-      );
-    }
+    const heldAfter = dollars(Number(accounts[0]?.held_usd ?? 0) - held);
+    /* A job over its estimate may use the free balance, not what other running
+       jobs have held. The part above that is not charged to the wallet. */
+    const after = Math.max(dollars(before - charge), Math.min(before, heldAfter));
+    await connection.query(
+      `UPDATE team_owner_balances SET held_usd = ?, remaining_usd = ? WHERE team_id = ? AND user_id = ?`,
+      [heldAfter, after, input.teamId, ownerId],
+    );
+    await connection.query(
+      `UPDATE team_member_allowances
+       SET held_usd = IF(held_usd >= ?, held_usd - ?, 0),
+           spent_usd = spent_usd + ?
+       WHERE team_id = ? AND user_id = ?`,
+      [held, held, charge, input.teamId, input.userId],
+    );
+    await connection.query(
+      `INSERT INTO team_credit_ledger (team_id, user_id, actor_id, kind, amount_usd, before_usd, after_usd, request_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.teamId,
+        input.userId,
+        input.userId,
+        input.ok ? "spend" : "release",
+        input.ok ? charge : held,
+        before,
+        after,
+        input.requestId,
+      ],
+    );
+    if (input.ok && after <= heldAfter) await openAlert(input.teamId, "exhausted", null);
     await connection.commit();
   } catch (error) {
     await connection.rollback();

@@ -10,6 +10,7 @@ import { refreshModelRoster } from "@/generation/roster-actions";
 import { adminListModels, adminSetModelMark, type ManagedModel } from "@/models/actions";
 import { MODEL_MARKS, MODEL_MARK_LABELS, type ModelMark } from "@/models/marks";
 
+import { SURFACE_LABELS, SURFACES } from "./data";
 import { CloseIcon } from "./icons";
 
 export function ModelAdminPanel({ onClose }: { onClose: () => void }) {
@@ -78,10 +79,7 @@ export function ModelAdminPanel({ onClose }: { onClose: () => void }) {
   const visible = (models ?? []).filter(
     (model) => !query || `${model.label} ${model.id}`.toLowerCase().includes(query),
   );
-  const groups = [
-    { surface: "image" as const, title: "Image" },
-    { surface: "video" as const, title: "Video" },
-  ];
+  const groups = SURFACES.map((surface) => ({ surface, title: SURFACE_LABELS[surface] }));
 
   return (
     <dialog

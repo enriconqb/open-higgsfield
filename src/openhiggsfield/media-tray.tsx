@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import type { MediaItem, MediaRole, ModelEntry } from "@/generation/catalog";
+import { isFlowModel, type MediaItem, type MediaRole, type ModelEntry } from "@/generation/catalog";
 import { storesFor } from "@/generation/stores/for-surface";
 import { uploadMedia } from "@/generation/upload";
 
@@ -95,7 +95,7 @@ export function useMediaTray(
   }
   const allFull = roles.length > 0 && roles.every((role) => (counts[role] ?? 0) >= (model.roles[role] ?? 0));
 
-  async function receive(files: File[]) {
+  async function receive(files: File[], preferred?: MediaRole) {
     if (files.length === 0) return;
     onError(null);
     setUploading(true);
@@ -104,7 +104,7 @@ export function useMediaTray(
     let failed: string | null = null;
     try {
       for (const file of files) {
-        const role = roleForFile(model, file, used);
+        const role = roleForFile(model, file, used, preferred);
         if (!role) {
           skipped += 1;
           continue;
@@ -167,7 +167,8 @@ export function useMediaTray(
       onChange={(event) => {
         const files = [...(event.target.files ?? [])];
         event.target.value = "";
-        void receive(files);
+        /* Flow frames are not interchangeable: an image chosen for the end slot belongs there. */
+        void receive(files, isFlowModel(model.id) ? roleRef.current : undefined);
       }}
     />
   );
@@ -242,10 +243,12 @@ function roleForFile(
   model: ModelEntry,
   file: File,
   used: Record<string, number>,
+  preferred?: MediaRole,
 ): MediaRole | null {
   const kind = fileKind(file);
   if (!kind) return null;
-  for (const role of ROLE_ORDER[kind]) {
+  const order = ROLE_ORDER[kind];
+  for (const role of preferred && order.includes(preferred) ? [preferred, ...order] : order) {
     const cap = model.roles[role] ?? 0;
     if (cap > 0 && (used[role] ?? 0) < cap) return role;
   }

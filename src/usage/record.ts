@@ -5,6 +5,8 @@ import { execute, queryOne } from "@/db/client";
 import type { GenerationPlane } from "@/generation/catalog/types";
 import { estimateUsd, type OpenRouterQuote } from "@/generation/estimate";
 
+import type { TeamHold } from "@/teams/spend";
+
 import { creditsFromUsd } from "./credits";
 
 export type UsageKind = "image" | "video" | "audio";
@@ -53,10 +55,12 @@ export async function recordUsage(input: {
   tokenId?: number | null;
   /** Workspace of that token. A browser session still resolves its own workspace. */
   teamId?: number | null;
+  /** Team balance held for this submit, if any. It also decides the team. */
+  teamHold?: TeamHold | null;
 }): Promise<void> {
   const userId = input.userId ?? (await requireActiveUser()).id;
   const credits = creditsFromUsd(input.costUsd);
-  let teamId: number | null = input.teamId ?? null;
+  let teamId: number | null = input.teamHold?.teamId ?? input.teamId ?? null;
   if (teamId == null) {
     try {
       const { readSession } = await import("@/auth/session");
@@ -67,8 +71,8 @@ export async function recordUsage(input: {
       teamId = null;
     }
   }
-  const { bindHoldToRequest, finishTeamSpend } = await import("@/teams/spend");
-  const bound = await bindHoldToRequest(userId, input.requestId.slice(0, 128));
+  const { bindTeamHold, finishTeamSpend } = await import("@/teams/spend");
+  if (input.teamHold) await bindTeamHold(input.teamHold, input.requestId.slice(0, 128));
   await execute(
     `INSERT INTO usage_events (user_id, team_id, token_id, request_id, model_id, kind, spec, cost_usd, credits, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -90,20 +94,20 @@ export async function recordUsage(input: {
       input.status,
     ],
   );
-  if (input.status !== "pending" && (bound || teamId)) {
+  if (input.status !== "pending") {
     await finishTeamSpend({
       userId,
       requestId: input.requestId.slice(0, 128),
       usd: input.costUsd ?? 0,
       ok: input.status === "success",
-      teamId: bound?.teamId ?? teamId,
+      teamId,
     });
   }
 }
 
 export function usageStatusFromPlatform(status: string): UsageStatus | null {
   if (status === "completed") return "success";
-  if (status === "failed" || status === "canceled") return "failed";
+  if (["failed", "canceled", "cancelled", "nsfw"].includes(status)) return "failed";
   return null;
 }
 
@@ -114,8 +118,8 @@ export async function settleUsage(input: {
   userId?: number;
 }): Promise<void> {
   const userId = input.userId ?? (await requireActiveUser()).id;
-  const existing = await queryOne<RowDataPacket & { cost_usd: string | null }>(
-    `SELECT cost_usd FROM usage_events WHERE request_id = ? AND user_id = ?`,
+  const existing = await queryOne<RowDataPacket & { cost_usd: string | null; team_id: number | null }>(
+    `SELECT cost_usd, team_id FROM usage_events WHERE request_id = ? AND user_id = ?`,
     [input.requestId, userId],
   );
   if (!existing) return;
@@ -138,6 +142,7 @@ export async function settleUsage(input: {
       requestId: input.requestId,
       usd: costUsd ?? 0,
       ok: input.status === "success",
+      teamId: existing.team_id === null ? null : Number(existing.team_id),
     });
   }
 }

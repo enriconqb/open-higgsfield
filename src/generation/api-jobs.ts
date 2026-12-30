@@ -60,7 +60,7 @@ const SELECT_COLUMNS = `request_id, user_id, token_id, model_id, prompt, setting
    result, sealed_credentials, attempts, idempotency_key, team_id, created_at, updated_at`;
 
 /** Statuses the platform never moves off again. */
-export const TERMINAL_JOB_STATUSES: readonly string[] = ["completed", "failed", "canceled", "cancelled"];
+export const TERMINAL_JOB_STATUSES: readonly string[] = ["completed", "failed", "canceled", "cancelled", "nsfw"];
 
 export async function createApiJob(input: {
   requestId: string;

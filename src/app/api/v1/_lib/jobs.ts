@@ -1,5 +1,6 @@
 import { withBasePath } from "@/base-path";
 import { ApiError } from "@/auth/api-auth";
+import { isFlowRequest } from "@/flow/generate";
 import { findApiJob, parseJobResult, updateApiJob, type ApiJobResult, type ApiJobRow } from "@/generation/api-jobs";
 import { statusesFor, type GenerationContext } from "@/generation/engine";
 import { mirrorJobToGallery } from "@/generation/gallery";
@@ -63,9 +64,10 @@ function safeDecode(value: string): string {
 }
 
 /** Only a video still in flight is worth a round trip — and only that call needs
-    the platform key, so a broken key still lets a client read finished jobs. */
+    the platform key, so a broken key still lets a client read finished jobs.
+    The server follows a Google Flow run itself, and OpenRouter does not know it. */
 export function jobNeedsPoll(job: ApiJobRow): boolean {
-  return job.kind === "video" && !TERMINAL.has(job.status);
+  return job.kind === "video" && !isFlowRequest(job.request_id) && !TERMINAL.has(job.status);
 }
 
 /** Video jobs only finish on the platform side, so ask it before answering. */

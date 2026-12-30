@@ -29,6 +29,8 @@ export type ModelEntry = {
   settings: Record<string, SettingField>;
   /** Submit paths when the shared mapper is enough. Soul, Kling 3, and Seedance keep custom maps. */
   paths?: PlatformPaths;
+  /** Google Flow models only: credits for one result, keyed by `flowCreditKey`. */
+  flowCredits?: Record<string, number>;
 };
 
 export type GenerationPlane = {

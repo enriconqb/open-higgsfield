@@ -130,6 +130,15 @@ async function normalizeItemUrl(url: string, role: MediaRole): Promise<string> {
   }
 }
 
+/** The stored image behind an attachment. Only files kept by Vicend are read. */
+export async function storedImage(url: string): Promise<{ bytes: Buffer; mime: string }> {
+  const id = uploadIdFrom(url);
+  const bytes = id ? await readUploadBytes(id, uploadExtFrom(url)).catch(() => null) : null;
+  const mime = bytes && sniffImageMime(bytes);
+  if (!mime) throw new Error("Vicend does not have an attached file as an image. Upload it again.");
+  return { bytes, mime };
+}
+
 const SOURCE_PROBE_MS = 8_000;
 
 /** True when the provider URL still answers. A refused HEAD still tries a short GET. */

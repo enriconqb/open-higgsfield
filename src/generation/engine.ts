@@ -1,3 +1,4 @@
+import type { TeamHold } from "@/teams/spend";
 import { estimatePlaneUsd, recordUsage, settleUsage, usageSpec, usageStatusFromPlatform } from "@/usage/record";
 
 import { mergeResolutions, overlayModel, snapSettings } from "./capabilities";
@@ -39,6 +40,8 @@ export type GenerationContext = {
   tokenId?: number | null;
   /** Workspace stamped on that token. Null is the personal workspace. */
   teamId?: number | null;
+  /** Team balance held for this one submit. */
+  teamHold?: TeamHold | null;
 };
 
 const PRICE_TTL_MS = 5 * 60_000;
@@ -372,6 +375,7 @@ async function rememberUsage(
       userId: context.userId,
       tokenId: context.tokenId ?? null,
       teamId: context.teamId ?? null,
+      teamHold: context.teamHold ?? null,
       requestId: queued.requestId,
       modelId: plane.model,
       kind: getModel(plane.model).surface,

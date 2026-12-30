@@ -23,6 +23,7 @@
     "datatables.net-react": "^2.0.0",
     "mysql2": "^3.24.6",
     "next": "^16.0.0",
+    "playwright-core": "^1.66.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tus-js-client": "^4.3.1",

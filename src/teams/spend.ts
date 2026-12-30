@@ -1,52 +1,45 @@
+import { randomUUID } from "node:crypto";
+
 import { readSession } from "@/auth/session";
 import { getApiKeyRow } from "@/auth/users";
+import { execute } from "@/db/client";
 import type { GenerationPlane } from "@/generation/catalog/types";
 import { estimatePlaneUsd } from "@/usage/record";
 import { workspaceFor } from "./access";
-import { holdCredits, noteOwnKeyUsage, settleHold } from "./credits";
+import { hasHold, holdCredits, noteOwnKeyUsage, settleHold } from "./credits";
 import { membership } from "./store";
 
+/** One held estimate. It travels with its own submit, so two submits from one
+    user never see each other's hold. */
+export type TeamHold = { teamId: number; requestId: string };
+
 /** Blocks a team-key generation when global or member balance cannot cover the estimate. */
-export async function reserveTeamSpend(userId: number, plane: GenerationPlane): Promise<void> {
+export async function reserveTeamSpend(userId: number, plane: GenerationPlane): Promise<TeamHold | null> {
   const session = await readSession();
-  if (!session || session.id !== userId) return;
+  if (!session || session.id !== userId) return null;
   const own = await getApiKeyRow(userId);
-  if (own) return;
+  if (own) return null;
   const workspace = await workspaceFor(session);
-  if (!workspace.teamId || !workspace.billingMode) return;
+  if (!workspace.teamId || !workspace.billingMode) return null;
   const usd = roughUsd(plane);
-  if (usd <= 0) return;
-  const requestId = `reserve:${userId}:${plane.model}:${Date.now()}`;
-  await holdCredits({
-    teamId: workspace.teamId,
-    userId,
-    requestId,
-    usd,
-    mode: workspace.billingMode,
-  });
-  const bag = pendingHolds();
-  bag.set(userId, { teamId: workspace.teamId, requestId, usd });
+  if (usd <= 0) return null;
+  const hold: TeamHold = { teamId: workspace.teamId, requestId: `reserve:${randomUUID()}` };
+  await holdCredits({ ...hold, userId, usd, mode: workspace.billingMode });
+  return hold;
 }
 
-const holds = new Map<number, { teamId: number; requestId: string; usd: number }>();
-
-function pendingHolds(): Map<number, { teamId: number; requestId: string; usd: number }> {
-  return holds;
-}
-
-export async function bindHoldToRequest(
-  userId: number,
-  requestId: string,
-): Promise<{ teamId: number } | null> {
-  const pending = holds.get(userId);
-  if (!pending) return null;
-  holds.delete(userId);
-  const { execute } = await import("@/db/client");
+/** Moves the hold onto the platform's request id, which is what a settle looks up. */
+export async function bindTeamHold(hold: TeamHold, requestId: string): Promise<void> {
   await execute(
     `UPDATE team_credit_ledger SET request_id = ? WHERE team_id = ? AND request_id = ? AND kind = 'hold'`,
-    [requestId, pending.teamId, pending.requestId],
+    [requestId, hold.teamId, hold.requestId],
   );
-  return { teamId: pending.teamId };
+}
+
+/** Frees the hold of a submit that never reached the platform. A hold already
+    bound to a platform request is left for its settle. */
+export async function releaseTeamHold(userId: number, hold: TeamHold): Promise<void> {
+  await settleHold({ ...hold, userId, usd: 0, ok: false });
 }
 
 export async function finishTeamSpend(input: {
@@ -54,31 +47,17 @@ export async function finishTeamSpend(input: {
   requestId: string;
   usd: number;
   ok: boolean;
-  teamId?: number | null;
+  teamId: number | null;
 }): Promise<void> {
-  let teamId = input.teamId ?? null;
-  if (!teamId) {
-    const session = await readSession();
-    if (session && session.id === input.userId) {
-      const workspace = await workspaceFor(session);
-      teamId = workspace.teamId;
-    }
-  }
+  const { teamId, userId, requestId, usd, ok } = input;
   if (!teamId) return;
-  const row = await membership(teamId, input.userId);
-  if (!row) return;
-  const own = await getApiKeyRow(input.userId);
-  if (own) {
-    if (input.ok) await noteOwnKeyUsage(teamId, input.userId, input.requestId, input.usd);
-    return;
+  /* Every job on the team key has a hold, so the hold decides who pays. The
+     user's current key and membership may have changed since the submit. */
+  if (await hasHold(teamId, requestId)) {
+    await settleHold({ teamId, userId, requestId, usd, ok });
+  } else if (ok && (await membership(teamId, userId))) {
+    await noteOwnKeyUsage(teamId, userId, requestId, usd);
   }
-  await settleHold({
-    teamId,
-    userId: input.userId,
-    requestId: input.requestId,
-    usd: input.usd,
-    ok: input.ok,
-  });
 }
 
 function roughUsd(plane: GenerationPlane): number {
