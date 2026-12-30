@@ -2,22 +2,25 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { getAuthState } from "@/auth/actions";
+import { apiUrl, configuredBasePath } from "@/base-path";
 import {
   checkMyFlowSession,
   disconnectMyFlow,
   openMyFlowLogin,
+  readFlowUsesHelper,
   readMyFlowConnection,
 } from "@/flow/actions";
 import type { FlowAccount, FlowConnection, FlowConnectionPhase } from "@/flow/connect-types";
+import { helperFetch, isPhoneBrowser } from "@/flow/helper-client";
 import type { Surface } from "@/generation/catalog";
 import { unwrap, type ActionResult } from "@/lib/action-result";
 
 const STATUS: Record<FlowConnectionPhase, string> = {
   not_connected: "Not connected.",
-  login_window: "Sign in to Google in the Edge window, then close that window.",
+  login_window: "Sign in to Google in the browser window, then close that window.",
   checking: "Reading your credits, models and settings from Google Flow. This takes about 20 to 30 seconds. A run in progress finishes first.",
   connected: "Connected. Google Flow is signed in.",
   failed: "Google Flow could not be read.",
@@ -69,6 +72,10 @@ export function FlowConnectPanel() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [usesHelper, setUsesHelper] = useState(false);
+  const [helperReady, setHelperReady] = useState(false);
+  const phone = typeof navigator !== "undefined" && isPhoneBrowser();
+  const paired = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -85,6 +92,12 @@ export function FlowConnectPanel() {
           return;
         }
         setReady(true);
+        void readFlowUsesHelper()
+          .then(unwrap)
+          .then((helper) => {
+            if (live) setUsesHelper(helper);
+          })
+          .catch(() => undefined);
       })
       .catch(() => {
         if (live) router.replace("/login");
@@ -101,8 +114,20 @@ export function FlowConnectPanel() {
     if (!ready) return;
     let live = true;
     const read = () => {
-      void readMyFlowConnection()
-        .then(unwrap)
+      const fromHelper = usesHelper
+        ? pairHelper()
+            .then(() => helperFetch("/connection"))
+            .then(async (response) => {
+              if (!response.ok) throw new Error("Start the Flow helper on this Windows PC.");
+              setHelperReady(true);
+              return (await response.json()) as FlowConnection;
+            })
+            .catch(() => {
+              setHelperReady(false);
+              return readMyFlowConnection().then(unwrap);
+            })
+        : readMyFlowConnection().then(unwrap);
+      void fromHelper
         .then((next) => {
           if (live) setConnection(next);
         })
@@ -121,7 +146,7 @@ export function FlowConnectPanel() {
       live = false;
       window.clearInterval(timer);
     };
-  }, [ready, waiting]);
+  }, [ready, waiting, usesHelper]);
 
   async function act(action: () => Promise<ActionResult<FlowConnection>>) {
     setBusy(true);
@@ -135,16 +160,60 @@ export function FlowConnectPanel() {
     }
   }
 
+  async function pairHelper(): Promise<void> {
+    if (paired.current) {
+      const health = await helperFetch("/health");
+      if (health.ok) {
+        setHelperReady(true);
+        return;
+      }
+      paired.current = false;
+    }
+    const session = await fetch(apiUrl("/api/studio/flow-helper/session"), { method: "POST" });
+    if (!session.ok) throw new Error("Sign in to Vicend first.");
+    const body = (await session.json()) as { token?: string; userId?: number };
+    if (!body.token || !body.userId) throw new Error("The Flow helper could not be paired.");
+    const pair = await helperFetch("/pair", {
+      method: "POST",
+      body: JSON.stringify({
+        token: body.token,
+        userId: body.userId,
+        site: `${window.location.origin}${configuredBasePath()}`,
+      }),
+    });
+    if (!pair.ok) throw new Error("Start the Flow helper on this Windows PC.");
+    paired.current = true;
+    setHelperReady(true);
+  }
+
+  async function helperAction(path: string): Promise<ActionResult<FlowConnection>> {
+    try {
+      if (phone) return { ok: false, error: "Connect Google Flow needs a Windows laptop or PC." };
+      await pairHelper();
+      const response = await helperFetch(path, { method: "POST" });
+      const body = (await response.json()) as FlowConnection & { error?: string };
+      if (!response.ok) return { ok: false, error: body.error ?? "The Flow helper did not respond." };
+      return { ok: true, data: body };
+    } catch (caught) {
+      return { ok: false, error: caught instanceof Error ? caught.message : "The Flow helper did not respond." };
+    }
+  }
+
   async function checkAgain() {
     setReading(true);
-    await act(checkMyFlowSession);
+    await act(usesHelper ? () => helperAction("/check") : checkMyFlowSession);
     setReading(false);
   }
 
   async function disconnect() {
     setLeaving(true);
-    await act(disconnectMyFlow);
+    await act(usesHelper ? () => helperAction("/disconnect") : disconnectMyFlow);
     setLeaving(false);
+  }
+
+  async function startLogin() {
+    if (usesHelper) await act(() => helperAction("/login"));
+    else await act(openMyFlowLogin);
   }
 
   if (!ready || !connection) {
@@ -157,9 +226,21 @@ export function FlowConnectPanel() {
   return (
     <div className="ohf-auth-form ohf-flow-connect">
       <p className="ohf-keys-copy">
-        Sign in to your own Google account in a normal Edge window on this PC. Vicend never sees your password. The
-        session stays on this PC until you disconnect.
+        {usesHelper
+          ? "Sign in to your own Google account in a browser window on this Windows PC. Vicend never sees your password. Keep the Flow helper open while you generate."
+          : "Sign in to your own Google account in a normal browser window on this PC. Vicend never sees your password. The session stays on this PC until you disconnect."}
       </p>
+      {usesHelper && phone && (
+        <div className="ohf-alert" role="alert">
+          <span className="ohf-alert-text">Connect Google Flow needs a Windows laptop or PC.</span>
+        </div>
+      )}
+      {usesHelper && !phone && !helperReady && (
+        <p className="ohf-keys-copy">
+          Start the Flow helper on this PC, then press Sign in.{" "}
+          <a href={apiUrl("/api/studio/flow-helper/download")}>Download the helper starter</a>
+        </p>
+      )}
       <div className="ohf-flow-connect-bar">
         <p className="ohf-flow-connect-status" role="status">
           {leaving
@@ -185,10 +266,10 @@ export function FlowConnectPanel() {
             <button
               type="button"
               className="ohf-keys-save"
-              onClick={() => void act(openMyFlowLogin)}
-              disabled={busy || waiting}
+              onClick={() => void startLogin()}
+              disabled={busy || waiting || (usesHelper && phone)}
             >
-              {phase === "login_window" ? "Edge window open" : "Sign in with Edge"}
+              {phase === "login_window" ? "Browser window open" : "Sign in with browser"}
             </button>
           )}
           {phase !== "not_connected" && (

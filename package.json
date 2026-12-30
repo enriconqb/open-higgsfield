@@ -6,6 +6,7 @@
     "dev": "next dev --port 3000",
     "typecheck": "tsc --noEmit",
     "verify:studio": "node .cursor/skills/verify-studio/cli.mjs",
+    "flow:helper": "tsx src/flow/helper-main.ts",
     "build": "next build",
     "start": "next start",
     "brand": "node scripts/build-brand-assets.mjs",
