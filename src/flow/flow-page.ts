@@ -654,7 +654,9 @@ async function download(page: Page, url: string, video: boolean): Promise<Buffer
     while (next < count) {
       const index = next;
       next += 1;
-      parts[index] = (await downloadPart(page, address, kind, index)).bytes;
+      const part = await downloadPart(page, address, kind, index);
+      if (part.total !== total) throw new Error(`Flow sent the wrong part of the file (bytes ${index})`);
+      parts[index] = part.bytes;
     }
   };
   await Promise.all(Array.from({ length: PARTS_AT_ONCE }, worker));
@@ -688,10 +690,12 @@ async function downloadPart(
         return { bytes, total: bytes.byteLength };
       }
       const [, from, to, size] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range) ?? [];
-      if (Number(from) !== start || bytes.byteLength !== Number(to) - start + 1) {
+      const total = Number(size);
+      const expectedTo = Math.min(start + PART_BYTES, total) - 1;
+      if (Number(from) !== start || Number(to) !== expectedTo || bytes.byteLength !== Number(to) - start + 1) {
         throw new Error(`Flow sent the wrong part of the file (${range})`);
       }
-      return { bytes, total: Number(size) };
+      return { bytes, total };
     } catch (caught) {
       if (attempt === PART_TRIES) throw caught;
       await page.waitForTimeout(1_000 * attempt);

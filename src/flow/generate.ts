@@ -15,7 +15,7 @@ import { ActionError } from "@/lib/action-result";
 
 import { doubtFlowBalance, flowUserFile, hasImageRights, keepFlowBalance, readFlowConnection, withFlowPage } from "./connection";
 import { helperIsLive } from "./helper-auth";
-import { readHelperJob, writeHelperJob } from "./helper-jobs";
+import { dropHelperJob, readHelperJob, writeHelperJob } from "./helper-jobs";
 import { flowBrowserOnServer } from "./host";
 import {
   collectInFlow,
@@ -301,12 +301,16 @@ export async function finishHelperJob(
 ): Promise<void> {
   const job = await findApiJob(requestId);
   if (!job || job.user_id !== userId) throw new ActionError("Unknown Google Flow run");
-  if ("error" in delivery) {
-    await fail(job, delivery.error);
-    return;
+  try {
+    if ("error" in delivery) {
+      await fail(job, delivery.error);
+      return;
+    }
+    if (delivery.refusal?.includes(UNUSUAL)) await startCooling(userId);
+    await finish(userId, requestId, delivery);
+  } finally {
+    await dropHelperJob(userId, requestId);
   }
-  if (delivery.refusal?.includes(UNUSUAL)) await startCooling(userId);
-  await finish(userId, requestId, delivery);
 }
 
 async function finish(userId: number, requestId: string, delivery: FlowDelivery): Promise<void> {

@@ -15,6 +15,7 @@ let pairedOrigin = "";
 let token = "";
 let userId = 0;
 let site = "";
+let pumping = false;
 
 function cors(origin: string | undefined): Record<string, string> {
   const allow = origin && (!pairedOrigin || origin === pairedOrigin) ? origin : pairedOrigin;
@@ -46,6 +47,7 @@ async function pumpJobs(): Promise<void> {
   if (!claimed?.ok) return;
   const job = (await claimed.json()) as HelperJob | null;
   if (!job) return;
+  let submitted = false;
   try {
     const attachments: FlowAttachment[] = job.attachments.map((item) => ({
       role: item.role,
@@ -61,7 +63,9 @@ async function pumpJobs(): Promise<void> {
         attachments,
         maxCredits: job.maxCredits,
         leaving: () => false,
-        beforeSubmit: async () => undefined,
+        beforeSubmit: async () => {
+          submitted = true;
+        },
         onSent: () => undefined,
         onAccepted: () => undefined,
       }),
@@ -83,7 +87,7 @@ async function pumpJobs(): Promise<void> {
       body: JSON.stringify({
         requestId: job.requestId,
         error: caught instanceof Error ? caught.message : String(caught),
-        submitted: false,
+        submitted,
       }),
     }).catch(() => undefined);
   }
@@ -157,6 +161,15 @@ setInterval(() => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(connection),
     }).catch(() => undefined);
-    await pumpJobs();
+    if (pumping) {
+      await server("/api/studio/flow-helper/heartbeat", { method: "POST" }).catch(() => undefined);
+      return;
+    }
+    pumping = true;
+    try {
+      await pumpJobs();
+    } finally {
+      pumping = false;
+    }
   })();
 }, 1500);

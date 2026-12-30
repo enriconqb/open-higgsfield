@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import type { ModelEntry } from "@/generation/catalog/types";
 
@@ -49,4 +49,8 @@ export async function claimHelperJob(userId: number): Promise<HelperJob | null> 
     return job;
   }
   return null;
+}
+
+export async function dropHelperJob(userId: number, requestId: string): Promise<void> {
+  await rm(jobFile(userId, requestId), { force: true }).catch(() => undefined);
 }
