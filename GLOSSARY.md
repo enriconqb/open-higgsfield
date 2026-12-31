@@ -45,7 +45,7 @@ A Vicend secret a person mints so a machine client can generate without a studio
 _Avoid_: API key, platform key, password
 
 **MCP**:
-The Vicend tool server at `/mcp`. A client that speaks MCP sends an **API token** and can list models, start a generate on the **OpenRouter path**, and read the job.
+The Vicend tool server at `/mcp`. A client that speaks MCP sends an **API token** and can list models, start a generate on the **OpenRouter path** or the **Flow path**, and read the job.
 _Avoid_: plugin, Claude connector, remote studio
 
 **Connect Google Flow**:

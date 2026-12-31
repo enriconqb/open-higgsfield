@@ -10,6 +10,6 @@ Vicend needs to spend **Flow credits** on the user's own Google account. Google 
 
 ## Consequences
 
-Google may refuse login from the server or change Flow without notice. A failed server login is shown to the user; Vicend does not silently switch path. API tokens and MCP stay off this session in v1.
+Google may refuse login from the server or change Flow without notice. A failed server login is shown to the user; Vicend does not silently switch path. **Connect Google Flow** stays a studio action. An **API token** may list and run that owner's connected Flow models; the token cannot open the Google login.
 
 The localhost trial is a separate step, recorded in ADR-0002. It does not change this production choice.

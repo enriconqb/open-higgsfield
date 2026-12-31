@@ -95,7 +95,7 @@ Returns username, token label, scopes, and workspace (`personal` or `team`, plus
 
 Optional argument: `surface`, one of `image`, `video`, or `audio`.
 
-Returns `platform` and a `models` array of `{ id, surface, label }`. Pass a listed `id` to `vicend_generate`.
+Returns `platform` and a `models` array of `{ id, surface, label }`. Pass a listed `id` to `vicend_generate`. When Google Flow is connected for the token owner, that list includes `google-flow/...` ids from the Flow account. Use only ids from this list. Do not invent a Flow id.
 
 ### `vicend_generate`
 
@@ -117,7 +117,7 @@ Returns the job: `requestId`, `model`, `kind`, `status`, `costUsd`, `error`, `im
 
 1. If the MCP URL or token is missing, ask the human. Do not continue.
 2. Optionally call `vicend_whoami` to confirm the account and workspace.
-3. Call `vicend_list_models`. Pick a model `id` from that list. Do not invent a model id.
+3. Call `vicend_list_models`. Pick a model `id` from that list. Allow a `google-flow/...` id only when that id is on the list. Do not invent a model id.
 4. Call `vicend_generate` with that `model` and the human's `prompt`. Keep the returned `requestId`.
 5. Call `vicend_job` with that `requestId` until `status` is `completed`, `failed`, `canceled`, or `cancelled`. Wait a few seconds between polls. Do not start a second generate for the same request unless the human asks for a new job.
 6. On `completed`, use the URLs in `images` or `video`. Those file URLs still need the same Bearer token. If `kind` is `audio`, tell the human the job finished and that this API job body has no audio URL. The human can check the Vicend gallery. On `failed`, report `error` to the human. On `canceled` or `cancelled`, stop polling.
@@ -143,9 +143,11 @@ HTTP success bodies are JSON. HTTP failures are JSON shaped `{ "detail": "..." }
 
 ## Limits
 
-- Google Flow models (`google-flow/...`) are not on MCP or this token path. Do not send those ids.
+- Call `vicend_list_models` or `GET /api/v1/models` first. A `google-flow/...` id is valid only when that list returns it.
+- Connect Google Flow stays a studio action. Token generate of a Flow model still needs that connection. On the Ubuntu host it still needs the Windows Flow helper running.
+- If Flow is not connected or the helper is down, report the error text and ask the human to fix it in the studio. Do not invent a Flow id and do not retry as a platform model.
 - Gallery, teams, Connect Google Flow, and account settings stay in the studio. This token cannot change them.
-- Generate spends the account platform key (OpenRouter or Higgsfield). If no platform key is saved, generate fails until the human saves one in the studio.
+- Platform generate spends the account platform key (OpenRouter or Higgsfield). If no platform key is saved, platform generate fails until the human saves one in the studio. Flow generate does not need that platform key.
 - Jobs land in the workspace that was active when the token was created. A later workspace switch in the studio does not move those jobs.
 - Finished API jobs can appear in the owner's Vicend gallery. Checking the gallery is a studio action for the human, not an MCP tool.
 
@@ -155,7 +157,8 @@ HTTP success bodies are JSON. HTTP failures are JSON shaped `{ "detail": "..." }
 | --- | --- | --- |
 | Missing Bearer | MCP `tools/call` returns `isError` with text `Send the token as: Authorization: Bearer <token>`. HTTP returns 401 with that `detail`. | Ask the human for the token. Retry with `Authorization: Bearer` plus the pasted `vic_...` value. |
 | Invalid token | MCP `isError` or HTTP 401 with `Invalid token`. Revoked or expired tokens also fail here (`Token has been revoked`, `Token has expired`). | Stop. Ask the human to paste a current token. Do not invent a replacement. |
-| Unknown model | MCP `isError` or HTTP 400. The text may be `Unknown model: ...` or `No OpenRouter model for ...`. A `google-flow/...` id is not a valid model on this path. | Call `vicend_list_models` or `GET /api/v1/models` and pick an id from that list. |
+| Unknown model | MCP `isError` or HTTP 400. The text may be `Unknown model: ...` or `No OpenRouter model for ...`. | Call `vicend_list_models` or `GET /api/v1/models` and pick an id from that list. Do not invent a `google-flow/...` id. |
+| Flow not connected or helper down | MCP `isError` or HTTP 409. The text is `Connect Google Flow first` or `Start the Flow helper on this Windows PC, then generate again.` | Report that sentence to the human. Ask them to connect Google Flow or start the Flow helper in the studio. Then retry only if they ask. |
 | Job failed | `vicend_job` or `GET /api/v1/jobs/{requestId}` returns `status` `failed` and an `error` string. | Report `error` to the human. Do not poll forever. Do not retry generate unless the human asks. |
 
-Other useful stops: HTTP 403 means the token is missing the needed scope (`read` or `generate`). HTTP 409 means the account has no usable platform key, or the token can no longer unlock it. Tell the human to fix that in the studio, then retry.
+Other useful stops: HTTP 403 means the token is missing the needed scope (`read` or `generate`). HTTP 409 on a platform model means the account has no usable platform key, or the token can no longer unlock it. HTTP 409 on a Flow model can also mean Flow is not connected, the helper is down, image rights are unconfirmed, or Flow is cooling down. Tell the human to fix that in the studio, then retry.

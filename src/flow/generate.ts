@@ -3,7 +3,7 @@ import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import type { Page } from "playwright-core";
 
-import { createApiJob, findApiJob, parseJobResult, TERMINAL_JOB_STATUSES, updateApiJob } from "@/generation/api-jobs";
+import { createApiJob, findApiJob, findApiJobByIdempotency, parseJobResult, TERMINAL_JOB_STATUSES, updateApiJob } from "@/generation/api-jobs";
 import type { ApiJobResult, ApiJobRow } from "@/generation/api-jobs";
 import { ensureArchivedUrl, uploadPublicPath } from "@/generation/archive-media";
 import { flowAttachmentProblem, flowCreditsFor, parseSettings } from "@/generation/catalog";
@@ -96,6 +96,7 @@ export async function submitFlowGeneration(
   teamId: number | null,
   plane: GenerationPlane,
   shownCredits: number | null,
+  owner: { tokenId?: number | null; idempotencyKey?: string | null } = {},
 ): Promise<QueuedGeneration> {
   const { phase, account } = await readFlowConnection(userId);
   if (!account || (phase !== "connected" && phase !== "checking")) throw new ActionError("Connect Google Flow first");
@@ -118,24 +119,35 @@ export async function submitFlowGeneration(
   if (shownCredits === null || maxCredits > shownCredits) {
     throw new ActionError(`This now costs ${maxCredits} credits. Reload the studio to see the new price. Nothing was sent.`);
   }
+  if (!flowBrowserOnServer() && !(await helperIsLive(userId))) {
+    throw new ActionError("Start the Flow helper on this Windows PC, then generate again.");
+  }
 
+  const tokenId = owner.tokenId ?? null;
+  const idempotencyKey = owner.idempotencyKey ?? null;
   const requestId = `${REQUEST_PREFIX}${randomUUID()}`;
-  await createApiJob({
-    requestId,
-    userId,
-    tokenId: null,
-    modelId: model.id,
-    kind: model.surface,
-    status: "queued",
-    idempotencyKey: null,
-    prompt,
-    settings,
-    teamId,
-  });
-  if (!flowBrowserOnServer()) {
-    if (!(await helperIsLive(userId))) {
-      throw new ActionError("Start the Flow helper on this Windows PC, then generate again.");
+  try {
+    await createApiJob({
+      requestId,
+      userId,
+      tokenId,
+      modelId: model.id,
+      kind: model.surface,
+      status: "queued",
+      idempotencyKey,
+      prompt,
+      settings,
+      teamId,
+    });
+  } catch (caught) {
+    const code = (caught as { code?: string }).code;
+    if (idempotencyKey && code === "ER_DUP_ENTRY") {
+      const existing = await findApiJobByIdempotency(userId, idempotencyKey);
+      if (existing) return { requestId: existing.request_id, status: existing.status, statusUrl: "", cancelUrl: "" };
     }
+    throw caught;
+  }
+  if (!flowBrowserOnServer()) {
     await writeHelperJob({
       requestId,
       userId,

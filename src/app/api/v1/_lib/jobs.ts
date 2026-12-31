@@ -1,6 +1,6 @@
 import { withBasePath } from "@/base-path";
 import { ApiError } from "@/auth/api-auth";
-import { isFlowRequest } from "@/flow/generate";
+import { flowStatuses, isFlowRequest } from "@/flow/generate";
 import { findApiJob, parseJobResult, updateApiJob, type ApiJobResult, type ApiJobRow } from "@/generation/api-jobs";
 import { statusesFor, type GenerationContext } from "@/generation/engine";
 import { mirrorJobToGallery } from "@/generation/gallery";
@@ -43,7 +43,12 @@ export function jobResponse(request: Request, job: ApiJobRow) {
 function videoUrl(base: string, url: string | undefined): string | null {
   if (!url) return null;
   if (/^https?:\/\//i.test(url)) return url;
-  if (url.includes("/api/media")) return `${base}/content`;
+  if (url.includes("/api/media") || url.includes("/api/uploads") || /\/uploads\/[0-9a-f-]{36}/i.test(url)) {
+    return `${base}/content`;
+  }
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url)) {
+    return `${base}/content`;
+  }
   return url.startsWith("/") ? url : null;
 }
 
@@ -68,6 +73,17 @@ function safeDecode(value: string): string {
     The server follows a Google Flow run itself, and OpenRouter does not know it. */
 export function jobNeedsPoll(job: ApiJobRow): boolean {
   return job.kind === "video" && !isFlowRequest(job.request_id) && !TERMINAL.has(job.status);
+}
+
+/** A Flow row can stay queued after a restart until something asks Flow. */
+export function flowJobNeedsRefresh(job: ApiJobRow): boolean {
+  return isFlowRequest(job.request_id) && !TERMINAL.has(job.status);
+}
+
+export async function refreshFlowJob(userId: number, job: ApiJobRow): Promise<ApiJobRow> {
+  if (!flowJobNeedsRefresh(job)) return job;
+  await flowStatuses(userId, [job.request_id]);
+  return (await findApiJob(job.request_id)) ?? job;
 }
 
 /** Video jobs only finish on the platform side, so ask it before answering. */

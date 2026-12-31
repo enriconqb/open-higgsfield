@@ -38,7 +38,7 @@ Sumber: [Authentication for connectors](https://claude.com/docs/connectors/build
 
 Tool: `vicend_whoami`, `vicend_list_models`, `vicend_generate`, `vicend_job`.
 
-Generate MCP memakai kunci platform OpenRouter atau Higgsfield. Model Google Flow tidak masuk `vicend_list_models`. Connect Google Flow tetap di studio.
+Generate model platform memakai kunci OpenRouter atau Higgsfield. Jika Google Flow terhubung, `vicend_list_models` memuat id `google-flow/...` akun itu, dan token boleh menjalankannya. Connect Google Flow tetap di studio. Di host Ubuntu, generate Flow masih membutuhkan Flow helper di PC Windows.
 
 ## Yang belum
 

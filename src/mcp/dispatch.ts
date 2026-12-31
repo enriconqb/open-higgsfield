@@ -1,11 +1,7 @@
-import { ApiError, requireApiContext, requireApiCredentials, requireApiIdentity } from "@/auth/api-auth";
-import { jobNeedsPoll, jobResponse, refreshJob, requireJob } from "@/app/api/v1/_lib/jobs";
+import { ApiError, requireApiCredentials, requireApiIdentity } from "@/auth/api-auth";
+import { flowJobNeedsRefresh, jobNeedsPoll, jobResponse, refreshFlowJob, refreshJob, requireJob } from "@/app/api/v1/_lib/jobs";
 import { submitGeneration } from "@/app/api/v1/_lib/submit-generation";
-import { getApiKeyRow } from "@/auth/users";
-import { modelsFor } from "@/generation/catalog";
-import { syncModelRoster } from "@/generation/roster-store";
-import { readModelMarks } from "@/models/actions";
-import { sortModelsByMark, type ModelMark } from "@/models/marks";
+import { readTokenCatalog } from "@/app/api/v1/_lib/token-catalog";
 
 export const PROTOCOL = "2025-03-26";
 
@@ -48,7 +44,7 @@ const TOOLS = [
   },
   {
     name: "vicend_job",
-    description: "Read one Vicend job by requestId, refreshing it from the platform when it is still running.",
+    description: "Read one Vicend job by requestId, refreshing it when it is still running.",
     inputSchema: {
       type: "object",
       properties: { requestId: { type: "string" } },
@@ -104,8 +100,8 @@ async function callTool(
   args: Record<string, unknown>,
 ): Promise<string> {
   if (name === "vicend_generate") {
-    const context = await requireApiContext(request, "generate");
-    const result = await submitGeneration(request, context, args);
+    const identity = await requireApiIdentity(request, "generate");
+    const result = await submitGeneration(request, identity, args);
     return JSON.stringify(result.payload);
   }
   const identity = await requireApiIdentity(request, scope);
@@ -119,21 +115,20 @@ async function callTool(
     });
   }
   if (name === "vicend_list_models") {
-    const keyRow = await getApiKeyRow(identity.userId);
-    const platform = keyRow?.provider ?? "openrouter";
-    const marks: Partial<Record<string, ModelMark>> = await readModelMarks().catch(() => ({}));
+    const catalog = await readTokenCatalog(identity.userId);
     const surface = typeof args.surface === "string" ? args.surface : "";
-    const listed = platform === "higgsfield" ? modelsFor("higgsfield") : await syncModelRoster(false);
-    const models = sortModelsByMark(listed, marks).filter((model) => !surface || model.surface === surface);
+    const models = catalog.models.filter((model) => !surface || model.surface === surface);
     return JSON.stringify({
-      platform,
+      platform: catalog.platform,
       models: models.map((model) => ({ id: model.id, surface: model.surface, label: model.label })),
     });
   }
   const requestId = typeof args.requestId === "string" ? args.requestId.trim() : "";
   if (!requestId) throw new ApiError(400, "requestId is required");
   let job = await requireJob(identity.userId, requestId);
-  if (jobNeedsPoll(job)) {
+  if (flowJobNeedsRefresh(job)) {
+    job = await refreshFlowJob(identity.userId, job);
+  } else if (jobNeedsPoll(job)) {
     const credentials = await requireApiCredentials(identity);
     const { originOf } = await import("@/generation/engine");
     job = await refreshJob({ userId: identity.userId, credentials, origin: originOf(request), tokenId: identity.tokenId, teamId: identity.teamId }, job);

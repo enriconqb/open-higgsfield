@@ -220,8 +220,8 @@ export function ApiTokensPanel({ onClose }: { onClose: () => void }) {
         <p className="ohf-keys-copy">
           Point an MCP client at that URL, choose no sign-in, and set header Authorization to Bearer
           plus the token. Tools are vicend_whoami, vicend_list_models, vicend_generate, and
-          vicend_job. Google Flow models stay in the studio. A remote client must reach this host on
-          HTTPS port 443.
+          vicend_job. Listed Google Flow models can run with this token after Connect Google Flow in
+          the studio. A remote client must reach this host on HTTPS port 443.
         </p>
         <div className="ohf-token-fresh-actions">
           <a

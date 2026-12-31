@@ -16,7 +16,7 @@ Klik nama akun di kanan atas, lalu **API tokens**.
 
 ## 2. Salin MCP URL
 
-Di panel API tokens, salin **MCP URL**. Contoh lokal `http://localhost:3000/mcp`. Di server publik bentuknya `https://domain-anda/mcp`. Model Google Flow tidak ada di daftar MCP. Connect Google Flow tetap di studio.
+Di panel API tokens, salin **MCP URL**. Contoh lokal `http://localhost:3000/mcp`. Di server publik bentuknya `https://domain-anda/mcp`. Jika Google Flow sudah terhubung, daftar MCP memuat id `google-flow/...`. Connect Google Flow tetap di studio.
 
 Tombol **Generate Token** dan **Existing** ada di bawah alamat itu.
 
@@ -58,6 +58,6 @@ Nyalakan connector Vicend pada chat. Minta Claude, berurutan:
 2. `vicend_generate` dengan `model` dan `prompt`.
 3. `vicend_job` dengan `requestId` sampai status selesai atau gagal.
 
-Job tercatat di akun pemilik token dan di workspace yang aktif saat token dibuat. Cek di galeri dan halaman Usage Vicend. Generate MCP memakai kunci platform. Model `google-flow/...` tidak bisa dipanggil dari Claude.
+Job tercatat di akun pemilik token dan di workspace yang aktif saat token dibuat. Cek di galeri dan halaman Usage Vicend. Generate model platform memakai kunci platform. Generate `google-flow/...` memakai sesi Google Flow yang sudah terhubung. Jika Flow belum terhubung atau helper mati, laporkan error dan minta orang memperbaikinya di studio.
 
 `vicend_whoami` menjawab username, label token, dan workspace.

@@ -2,7 +2,7 @@
 
 MCP Vicend dipakai supaya AI atau skrip bisa generate gambar, video, atau audio di akun Vicend tanpa membuka studio. Hasil dan biaya tetap tercatat di akun pemilik token.
 
-MCP tidak mengganti studio. Connect Google Flow, galeri, tim, dan pengaturan akun tetap dikerjakan orang di Vicend.
+MCP tidak mengganti studio. Connect Google Flow, galeri, tim, dan pengaturan akun tetap dikerjakan orang di Vicend. Setelah Flow terhubung, token boleh menjalankan model `google-flow/...` yang tampil di daftar.
 
 ## Siapa melakukan apa
 
@@ -10,7 +10,7 @@ MCP tidak mengganti studio. Connect Google Flow, galeri, tim, dan pengaturan aku
 | --- | --- |
 | Pemilik akun Vicend | Login, pilih workspace, buat API token, simpan token |
 | Klien MCP | Memanggil `/mcp` dengan token itu |
-| Vicend | Menjalankan generate lewat kunci platform, menyimpan job, mengembalikan status dan URL hasil |
+| Vicend | Menjalankan generate lewat kunci platform atau sesi Google Flow yang sudah terhubung, menyimpan job, mengembalikan status dan URL hasil |
 
 ## Alur dari awal sampai hasil
 
@@ -29,11 +29,12 @@ MCP tidak mengganti studio. Connect Google Flow, galeri, tim, dan pengaturan aku
 
 Boleh:
 - Generate model OpenRouter atau Higgsfield yang tampil di `vicend_list_models`
+- Generate model `google-flow/...` yang tampil di daftar itu, setelah Google Flow terhubung
 - Generate berulang, masing-masing dengan `requestId` sendiri
 - Memakai klien MCP mana pun yang mendukung remote MCP dan header Bearer
 
 Tidak boleh lewat MCP:
-- Connect Google Flow atau generate model `google-flow/...`
+- Connect Google Flow
 - Mengatur galeri, favorit, arsip, tim, atau kata sandi
 - Memakai token tanpa scope yang sesuai
 
@@ -41,7 +42,8 @@ Tidak boleh lewat MCP:
 
 - Host publik HTTPS port 443. Produksi: `https://vicend.vitech.asia/mcp`
 - Token aktif, belum dicabut, dan belum kedaluwarsa
-- Kunci platform tersimpan di akun pemilik token
+- Kunci platform tersimpan di akun pemilik token, untuk model OpenRouter atau Higgsfield
+- Google Flow terhubung di studio, untuk model `google-flow/...`. Di host Ubuntu, Flow helper di PC Windows harus berjalan
 - Klien mengirim JSON-RPC POST, bukan membuka URL itu di browser
 
 ## Jika gagal
@@ -49,8 +51,9 @@ Tidak boleh lewat MCP:
 | Gejala | Yang dicek |
 | --- | --- |
 | Tool ditolak | Header `Authorization` ada, diawali `Bearer `, token belum dicabut |
-| Model tidak ada | Panggil `vicend_list_models` lagi. Jangan kirim id Google Flow |
-| Job gagal | Baca `error` di `vicend_job`. Cek kunci platform dan kuota |
+| Model tidak ada | Panggil `vicend_list_models` lagi. Pakai id dari daftar itu, termasuk `google-flow/...` bila ada |
+| Flow belum terhubung atau helper mati | Baca `error`. Minta orang menghubungkan Google Flow atau menyalakan Flow helper di studio |
+| Job gagal | Baca `error` di `vicend_job`. Cek kunci platform, sesi Flow, dan kuota |
 | Claude tidak menjangkau | URL harus HTTPS 443. `localhost` tidak terlihat dari Claude |
 
 ## Claude
