@@ -306,6 +306,7 @@ export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: stri
   const [author, setAuthor] = useState("all");
   const [focusNonce, setFocusNonce] = useState(0);
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [localReady, setLocalReady] = useState(false);
   const [galleryCursor, setGalleryCursor] = useState<GalleryCursor | null>(null);
   const [syncServer, setSyncServer] = useState(false);
   /* Deleting drops the only copy of a run — the platform's result URLs are not
@@ -349,11 +350,12 @@ export function OpenHiggsfieldApp({ fontClassName = "" }: { fontClassName?: stri
   const teamIdRef = useRef<number | null>(null);
   /** Workspace whose gallery has finished loading. Saves wait for this so a switch cannot write the previous gallery into the next workspace. */
   const loadedTeamRef = useRef<number | null | undefined>(undefined);
+  const resumedRequests = useRef(new Set<string>());
   userIdRef.current = user?.id ?? null;
   usernameRef.current = user?.username ?? null;
   teamIdRef.current = activeTeamId;
 
-function persistLocal(records: RunRecord[]) {
+  function persistLocal(records: RunRecord[]) {
     const id = userIdRef.current;
     if (!id) return;
     void saveHistory(records, undefined, undefined, historyKeyFor(id, teamIdRef.current));
@@ -371,22 +373,24 @@ function persistLocal(records: RunRecord[]) {
      server copy for the same user. */
   useEffect(() => {
     loadedTeamRef.current = undefined;
+    resumedRequests.current = new Set();
     if (!user) {
       setHistory([]);
       setGalleryCursor(null);
       setHistoryLoaded(false);
+      setLocalReady(false);
       setSyncServer(false);
       return;
     }
     setHistory([]);
     setHistoryLoaded(false);
+    setLocalReady(false);
     let live = true;
     const teamId = activeTeamId;
     void (async () => {
       const key = historyKeyFor(user.id, teamId);
-      const local = await loadHistory(undefined, undefined, key).catch(() => [] as RunRecord[]);
-      tombstones.current = new Set(await loadTombstones(user.id, undefined, teamId));
-      const visible = (rows: RunRecord[]) => rows.filter((record) => !tombstones.current.has(record.id));
+      const localRead = loadHistory(undefined, undefined, key).catch(() => [] as RunRecord[]);
+      const tombRead = loadTombstones(user.id, undefined, teamId);
       let remote = { records: [] as RunRecord[], nextCursor: null as GalleryCursor | null };
       let remoteOk = false;
       try {
@@ -396,16 +400,25 @@ function persistLocal(records: RunRecord[]) {
         remoteOk = false;
       }
       if (!live || teamIdRef.current !== teamId) return;
-      const remoteVisible = visible(remote.records);
-      const localVisible = visible(local);
-      const keptLocal = remoteOk
-        ? localVisible.filter((record) => record.status === "running" && !remoteVisible.some((row) => row.id === record.id))
-        : localVisible;
-      loadedTeamRef.current = teamId;
-      setGalleryCursor(remoteOk ? remote.nextCursor : null);
-      setHistory(mergeHistory(remoteVisible, keptLocal));
-      setSyncServer(remoteOk);
-      setHistoryLoaded(true);
+      const apply = (local: RunRecord[], tombIds: string[]) => {
+        tombstones.current = new Set(tombIds);
+        const visible = (rows: RunRecord[]) => rows.filter((record) => !tombstones.current.has(record.id));
+        const remoteVisible = visible(remote.records);
+        const localVisible = visible(local);
+        const keptLocal = remoteOk
+          ? localVisible.filter((record) => record.status === "running" && !remoteVisible.some((row) => row.id === record.id))
+          : localVisible;
+        loadedTeamRef.current = teamId;
+        setGalleryCursor(remoteOk ? remote.nextCursor : null);
+        setHistory(mergeHistory(remoteVisible, keptLocal));
+        setSyncServer(remoteOk);
+        setHistoryLoaded(true);
+      };
+      apply([], []);
+      const [local, tombIds] = await Promise.all([localRead, tombRead]);
+      if (!live || teamIdRef.current !== teamId) return;
+      apply(local, tombIds);
+      setLocalReady(true);
     })();
     return () => {
       live = false;
@@ -439,7 +452,7 @@ function persistLocal(records: RunRecord[]) {
 
   useEffect(() => {
     if (!historyLoaded || !user || loadedTeamRef.current !== activeTeamId) return;
-    void saveHistory(history, undefined, undefined, historyKeyFor(user.id, activeTeamId));
+    if (localReady) void saveHistory(history, undefined, undefined, historyKeyFor(user.id, activeTeamId));
     if (!syncServer) return;
     const userId = user.id;
     const teamId = activeTeamId;
@@ -481,7 +494,7 @@ function persistLocal(records: RunRecord[]) {
     };
 
     flush();
-  }, [historyLoaded, history, user, syncServer]);
+  }, [historyLoaded, localReady, history, user, syncServer]);
 
   useEffect(() => {
     if (!historyLoaded || !user || activeTeamId == null) return;
@@ -694,10 +707,12 @@ function persistLocal(records: RunRecord[]) {
       groups.set(record.requestId, rows);
     }
     for (const [requestId, rows] of groups) {
+      if (resumedRequests.current.has(requestId)) continue;
+      resumedRequests.current.add(requestId);
       const draft = draftOf(rows[0]!);
       void resume(requestId, { ...draft, createdBy: draft.createdBy ?? usernameRef.current ?? undefined });
     }
-  }, [historyLoaded, resume]);
+  }, [historyLoaded, history, resume]);
 
   const visible = useMemo(() => {
     const live = history.filter((record) => record.archived !== true);

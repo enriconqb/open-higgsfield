@@ -7,7 +7,8 @@
     "typecheck": "tsc --noEmit",
     "verify:studio": "node .cursor/skills/verify-studio/cli.mjs",
     "flow:helper": "tsx src/flow/helper-main.ts",
-    "build": "next build",
+    "build": "next build && node scripts/build-flow-helper.mjs",
+    "build:flow-helper": "node scripts/build-flow-helper.mjs",
     "start": "next start",
     "brand": "node scripts/build-brand-assets.mjs",
     "db:migrate": "node scripts/db-migrate.mjs",
@@ -36,6 +37,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "dotenv": "^18.0.9",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^5.9.2"
   }

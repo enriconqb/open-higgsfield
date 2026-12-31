@@ -248,15 +248,17 @@ export function FlowConnectPanel() {
       )}
       {usesHelper && !phone && !helperReady && (
         <p className="ohf-keys-copy">
-          Start the Flow helper on this PC, then press Sign in. The browser may ask to allow loopback access.{" "}
-          <a href={apiUrl("/api/studio/flow-helper/download")}>Download the helper starter</a>
+          Download the helper and open the file. It starts the helper on this PC. Then press Sign in. The browser may ask to allow loopback access.{" "}
+          <a href={apiUrl("/api/studio/flow-helper/download")}>Download the helper</a>
         </p>
       )}
       <div className="ohf-flow-connect-bar">
         <p className="ohf-flow-connect-status" role="status">
           {leaving
             ? "Disconnecting. A run already sent to Google Flow finishes first. Waiting runs are not sent."
-            : STATUS[reading ? "checking" : connection.phase]}
+            : usesHelper && !helperReady
+              ? "The Flow helper is not running on this PC."
+              : STATUS[reading ? "checking" : connection.phase]}
         </p>
         <div className="ohf-flow-connect-actions">
           {phase === "connected" && (
