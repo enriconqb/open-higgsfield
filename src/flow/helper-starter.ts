@@ -24,11 +24,6 @@ function Test-Helper {
   }
 }
 
-if (Test-Helper) {
-  Write-Host "Flow helper is already running. Return to Connect Google Flow and press Sign in."
-  exit 0
-}
-
 $browser = @(
   (Join-Path \${env:ProgramFiles(x86)} "Microsoft\\Edge\\Application\\msedge.exe"),
   (Join-Path $env:ProgramFiles "Microsoft\\Edge\\Application\\msedge.exe"),
@@ -64,11 +59,20 @@ function Get-HelperNode {
 
 $node = Get-HelperNode
 $archive = Join-Path $Root "pack.tgz"
+$Next = Join-Path $Root "pack-next"
 Invoke-WebRequest -Uri "$Site/api/studio/flow-helper/pack" -OutFile $archive
-if (Test-Path $Pack) { Remove-Item $Pack -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $Pack | Out-Null
-& tar -xzf $archive -C $Pack
+if (Test-Path $Next) { Remove-Item $Next -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $Next | Out-Null
+& tar -xzf $archive -C $Next
 if ($LASTEXITCODE -ne 0) { throw "The Flow helper pack could not be opened." }
+$owner = (Get-NetTCPConnection -LocalPort 17321 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess
+if ($owner) {
+  $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$owner"
+  if (-not $proc -or $proc.CommandLine -notmatch "helper\.mjs") { throw "Port 17321 is used by another program." }
+  Stop-Process -Id $owner -Force
+}
+if (Test-Path $Pack) { Remove-Item $Pack -Recurse -Force }
+Move-Item $Next $Pack
 $env:FLOW_PROFILE_ROOT = Join-Path $env:USERPROFILE ".vicend-flow"
 Start-Process -FilePath $node -ArgumentList "helper.mjs" -WorkingDirectory $Pack
 $deadline = (Get-Date).AddSeconds(25)

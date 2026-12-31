@@ -644,6 +644,22 @@ async function downloadAll(page: Page, urls: string[], video: boolean, partial: 
 async function download(page: Page, url: string, video: boolean): Promise<Buffer> {
   const address = `${url}${video ? VIDEO_FILE : IMAGE_FILE}`;
   const kind = video ? "video/" : "image/";
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await downloadOnce(page, address, kind);
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "";
+      const again =
+        message.startsWith("Flow sent the wrong part of the file") ||
+        /^Flow sent \d+ of \d+ bytes$/.test(message) ||
+        message === "Flow stopped sending the file in parts";
+      if (!again || attempt === PART_TRIES) throw caught;
+      await page.waitForTimeout(1_000 * attempt);
+    }
+  }
+}
+
+async function downloadOnce(page: Page, address: string, kind: string): Promise<Buffer> {
   const first = await downloadPart(page, address, kind, 0);
   const total = first.total;
   if (first.bytes.byteLength === total) return first.bytes;

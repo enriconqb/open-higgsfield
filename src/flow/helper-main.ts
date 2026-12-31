@@ -111,6 +111,9 @@ createServer(async (request, response) => {
     if (url.pathname === "/pair" && request.method === "POST") {
       const body = JSON.parse(await readBody(request)) as { token?: string; site?: string; userId?: number };
       if (!body.token || !body.site || !body.userId) return send(400, { error: "Pairing needs a token, site, and user." });
+      if (userId && body.userId !== userId) {
+        return send(409, { error: "The Flow helper is paired to another Vicend account on this PC." });
+      }
       token = body.token;
       site = body.site.replace(/\/+$/, "");
       userId = body.userId;

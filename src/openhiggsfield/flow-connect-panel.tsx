@@ -127,7 +127,13 @@ export function FlowConnectPanel() {
               setHelperReady(true);
               return (await response.json()) as FlowConnection;
             })
-            .catch(() => {
+            .catch((caught) => {
+              const message = caught instanceof Error ? caught.message : "";
+              if (message.includes("paired to another Vicend account")) {
+                setHelperReady(true);
+                setActionError(message);
+                return readMyFlowConnection().then(unwrap);
+              }
               setHelperReady(false);
               return readMyFlowConnection().then(unwrap);
             })
@@ -188,7 +194,10 @@ export function FlowConnectPanel() {
         site: `${window.location.origin}${configuredBasePath()}`,
       }),
     });
-    if (!pair.ok) throw new Error("Start the Flow helper on this Windows PC.");
+    if (!pair.ok) {
+      const failed = (await pair.json().catch(() => ({}))) as { error?: string };
+      throw new Error(failed.error || "Start the Flow helper on this Windows PC.");
+    }
     paired.current = true;
     setHelperReady(true);
   }
