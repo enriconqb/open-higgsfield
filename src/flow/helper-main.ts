@@ -114,11 +114,20 @@ createServer(async (request, response) => {
       if (userId && body.userId !== userId) {
         return send(409, { error: "The Flow helper is paired to another Vicend account on this PC." });
       }
+      const nextSite = body.site.replace(/\/+$/, "");
+      const beat = await fetch(`${nextSite}/api/studio/flow-helper/heartbeat`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${body.token}` },
+      });
+      if (!beat.ok) return send(401, { error: "Pair the Flow helper from the Connect page first." });
+      const claimed = (await beat.json()) as { userId?: number };
+      if (claimed.userId !== body.userId) {
+        return send(409, { error: "The Flow helper is paired to another Vicend account on this PC." });
+      }
       token = body.token;
-      site = body.site.replace(/\/+$/, "");
-      userId = body.userId;
+      site = nextSite;
+      userId = claimed.userId;
       pairedOrigin = origin ?? request.headers[originHeader]?.toString() ?? "";
-      await server("/api/studio/flow-helper/heartbeat", { method: "POST" });
       return send(200, { ok: true });
     }
     if (!token) return send(401, { error: "Pair the Flow helper from the Connect page first." });
